@@ -11,18 +11,27 @@ export function ChatPane({ onOrderPlaced }: { onOrderPlaced: (orderId: string) =
   } as any) as Record<string, any>;
 
   const messages = chat.messages || [];
-  const input = chat.input || '';
-  const handleInputChange = chat.handleInputChange || chat.setInput;
-  const handleSubmit = chat.handleSubmit || (() => {});
-  const append = chat.append || (() => {});
+  const sendMessage = chat.sendMessage || (() => {});
   const setMessages = chat.setMessages || (() => {});
   const status = chat.status || 'idle';
+
+  const [input, setInput] = useState('');
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => setInput(e.target.value);
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (input?.trim()) {
+      sendMessage({ text: input.trim() });
+      setInput('');
+    }
+  };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  const append = (msg: any) => sendMessage(msg);
 
   const handlePreviewConfirm = async (acknowledged: string[]) => {
     const content = acknowledged.length > 0 ? `yes, I acknowledge ${acknowledged.join(' and ')}` : 'yes';
