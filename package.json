@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "seed": "tsx scripts/seed.ts",
+    "eval": "tsx scripts/eval.ts",
     "test": "vitest run"
   },
   "dependencies": {
