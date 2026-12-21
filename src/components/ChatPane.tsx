@@ -119,7 +119,7 @@ export function ChatPane({ onOrderPlaced }: { onOrderPlaced: (orderId: string) =
       <form onSubmit={handleSubmit} className="border-t border-gray-200 p-3 bg-gray-50 flex items-center space-x-2">
         <input
           type="text"
-          value={input}
+          value={input ?? ''}
           onChange={handleInputChange}
           placeholder="Ask Genie (e.g. 'spicy veg meal under ₹300')..."
           className="flex-1 bg-white border border-gray-300 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#ff5200]"

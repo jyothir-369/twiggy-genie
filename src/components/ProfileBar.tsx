@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { AuthGate } from './AuthGate';
 
-export function ProfileBar() {
+export function ProfileBar({ onAuthSuccess }: { onAuthSuccess?: () => void }) {
   const [profile, setProfile] = useState<any>(null);
+  const [unauthorized, setUnauthorized] = useState(false);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ diet: 'veg', allergens: '', budget: 500 });
 
@@ -13,11 +15,15 @@ export function ProfileBar() {
       if (res.ok) {
         const data = await res.json();
         setProfile(data);
+        setUnauthorized(false);
         setForm({
           diet: data.diet,
           allergens: (data.allergens || []).join(', '),
           budget: (data.budgetPaise || 50000) / 100,
         });
+      } else if (res.status === 401) {
+        setUnauthorized(true);
+        setProfile(null);
       }
     } catch (e) {
       console.error(e);
@@ -50,7 +56,11 @@ export function ProfileBar() {
     }
   };
 
-  if (!profile) return null;
+  const handleSuccess = onAuthSuccess || (() => window.location.reload());
+
+  if (unauthorized || !profile) {
+    return <AuthGate onAuthSuccess={handleSuccess} />;
+  }
 
   return (
     <div className="bg-white border-b border-gray-200 px-6 py-3 flex flex-wrap items-center justify-between shadow-sm">

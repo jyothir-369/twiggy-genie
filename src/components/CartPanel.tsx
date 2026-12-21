@@ -3,13 +3,19 @@ import React, { useEffect, useState } from 'react';
 export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) => void }) {
   const [cart, setCart] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [unauthorized, setUnauthorized] = useState(false);
 
   const fetchCart = async () => {
+    if (unauthorized) return;
     try {
       const res = await fetch('/api/cart');
       if (res.ok) {
         const data = await res.json();
         setCart(data);
+        setUnauthorized(false);
+      } else if (res.status === 401) {
+        setUnauthorized(true);
+        setCart(null);
       }
     } catch (e) {
       console.error(e);
@@ -18,9 +24,13 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
 
   useEffect(() => {
     fetchCart();
-    const interval = setInterval(fetchCart, 3000);
+    const interval = setInterval(() => {
+      if (!unauthorized) {
+        fetchCart();
+      }
+    }, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [unauthorized]);
 
   const handleClear = async () => {
     setLoading(true);
@@ -44,6 +54,16 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
       console.error(e);
     }
   };
+
+  if (unauthorized) {
+    return (
+      <div className="bg-white rounded-2xl border border-gray-200 p-6 text-center shadow-sm">
+        <div className="text-3xl mb-2">🔒</div>
+        <h3 className="font-bold text-gray-800 text-sm">Sign in to view cart</h3>
+        <p className="text-xs text-gray-500 mt-1">Please sign in above to manage your cart and place orders.</p>
+      </div>
+    );
+  }
 
   if (!cart || !cart.items || cart.items.length === 0) {
     return (
