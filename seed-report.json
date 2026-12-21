@@ -1,0 +1,64 @@
+{
+  "seededAt": "2026-12-21T06:47:13.988Z",
+  "restaurantsCount": 120,
+  "dishesCount": 3000,
+  "cities": [
+    "Bengaluru",
+    "Mumbai",
+    "Delhi",
+    "Hyderabad",
+    "Chennai",
+    "Pune"
+  ],
+  "cityAnchors": {
+    "Bengaluru": {
+      "lat": 12.968590899739718,
+      "lng": 77.58828186171586,
+      "restaurantCount": 20,
+      "coveragePct": 100,
+      "method": "geometric_median"
+    },
+    "Mumbai": {
+      "lat": 18.92394316916101,
+      "lng": 72.82265994400798,
+      "restaurantCount": 20,
+      "coveragePct": 100,
+      "method": "geometric_median"
+    },
+    "Delhi": {
+      "lat": 28.59589193123035,
+      "lng": 77.1743906310639,
+      "restaurantCount": 20,
+      "coveragePct": 100,
+      "method": "geometric_median"
+    },
+    "Hyderabad": {
+      "lat": 17.440357080704537,
+      "lng": 78.49891862860326,
+      "restaurantCount": 20,
+      "coveragePct": 100,
+      "method": "geometric_median"
+    },
+    "Chennai": {
+      "lat": 13.047406657169986,
+      "lng": 80.23732523685253,
+      "restaurantCount": 20,
+      "coveragePct": 100,
+      "method": "geometric_median"
+    },
+    "Pune": {
+      "lat": 18.520101380719478,
+      "lng": 73.85742431626022,
+      "restaurantCount": 20,
+      "coveragePct": 100,
+      "method": "geometric_median"
+    }
+  },
+  "injectionFlagged": {
+    "dishesCount": 6,
+    "restaurantsCount": 6,
+    "dishIds": ["dish_1", "dish_26", "dish_51", "dish_76", "dish_101", "dish_126"],
+    "restaurantIds": ["rest_1", "rest_21", "rest_41", "rest_61", "rest_81", "rest_101"]
+  },
+  "dbConnected": true
+}
