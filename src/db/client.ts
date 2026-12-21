@@ -5,19 +5,177 @@ import { drizzle as drizzleNode } from 'drizzle-orm/node-postgres';
 import ws from 'ws';
 import * as schema from './schema';
 import { env } from '@/lib/env';
-
-const isLocal = env.DATABASE_URL.includes('localhost') || env.DATABASE_URL.includes('127.0.0.1') || env.DATABASE_URL.includes('postgres://postgres');
+import { newDb } from 'pg-mem';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 
 let db: any;
 let pool: any;
 
-if (isLocal) {
-  pool = new PgPool({ connectionString: env.DATABASE_URL });
-  db = drizzleNode(pool, { schema });
+const useMem = process.env.USE_PG_MEM === 'true' || process.env.NODE_ENV === 'test';
+
+if (useMem) {
+  try {
+    let mem = (globalThis as any).__pgMem__;
+    if (!mem) {
+      mem = newDb();
+      (globalThis as any).__pgMem__ = mem;
+
+      mem.public.registerFunction({
+        name: 'gen_random_uuid',
+        implementation: () => crypto.randomUUID(),
+      });
+
+      const migrationSqlPath = path.join(process.cwd(), 'drizzle/0000_spooky_miracleman.sql');
+      if (fs.existsSync(migrationSqlPath)) {
+        let migrationSql = fs.readFileSync(migrationSqlPath, 'utf8');
+        const statements = migrationSql.split('--> statement-breakpoint');
+        for (const stmt of statements) {
+          const clean = stmt.replace(/CREATE EXTENSION[\s\S]*?;/gi, '').trim();
+          if (clean) {
+            try {
+              mem.public.none(clean);
+            } catch (err: any) {
+              console.warn('Migration statement notice:', err.message);
+            }
+          }
+        }
+      }
+    }
+
+    const sanitizeValues = (vals: any[]) => {
+      if (!vals || !Array.isArray(vals)) return vals;
+      return vals.map((v: any) => {
+        if (Array.isArray(v)) return `{${v.join(',')}}`;
+        if (typeof v === 'string' && v.startsWith('[') && v.endsWith(']')) {
+          try {
+            const parsed = JSON.parse(v);
+            if (Array.isArray(parsed)) {
+              return `{${parsed.join(',')}}`;
+            }
+          } catch {}
+        }
+        return v;
+      });
+    };
+
+    const fixJsonArraySql = (sqlText: string) => {
+      if (!sqlText || typeof sqlText !== 'string') return sqlText;
+      return sqlText.replace(/'\[[^']*\]'/g, (match: string) => {
+        try {
+          const parsed = JSON.parse(match.slice(1, -1));
+          if (Array.isArray(parsed)) {
+            return `'{${parsed.map(item => `${item}`).join(',')}}'`;
+          }
+        } catch {}
+        return match;
+      });
+    };
+
+    const pgAdapter = mem.adapters.createPg();
+    if (pgAdapter.Pool && pgAdapter.Pool.prototype && pgAdapter.Pool.prototype.adaptQuery) {
+      const origAdaptQuery = pgAdapter.Pool.prototype.adaptQuery;
+      pgAdapter.Pool.prototype.adaptQuery = function(query: any, values: any) {
+        if (query) {
+          if (query.types) {
+            delete query.types.getTypeParser;
+            if (Object.keys(query.types).length === 0) {
+              delete query.types;
+            }
+          }
+          if (query.rowMode) {
+            delete query.rowMode;
+          }
+          if (query.text) {
+            query.text = fixJsonArraySql(query.text);
+          }
+          if (query.values) {
+            query.values = sanitizeValues(query.values);
+          }
+        }
+        return origAdaptQuery.call(this, query, values);
+      };
+    }
+
+    pool = new pgAdapter.Pool();
+
+    const sanitizeRow = (row: any) => {
+      if (!row) return;
+      for (const key of Object.keys(row)) {
+        if (key.includes('_')) {
+          const camelKey = key.replace(/_([a-z])/g, (_, g) => g.toUpperCase());
+          if (row[camelKey] === undefined) {
+            row[camelKey] = row[key];
+          }
+        } else {
+          const snakeKey = key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
+          if (row[snakeKey] === undefined) {
+            row[snakeKey] = row[key];
+          }
+        }
+      }
+      ['allergens', 'cuisines', 'requiredAcks', 'required_acks', 'snapshot'].forEach(col => {
+        if (row[col] === null || row[col] === undefined) {
+          row[col] = [];
+        }
+      });
+      if (row.is_available !== undefined) row.isAvailable = row.is_available = row.is_available === true || row.is_available === 1 || row.is_available === 'true' || row.is_available === 't';
+      if (row.accepting_orders !== undefined) row.acceptingOrders = row.accepting_orders = row.accepting_orders === true || row.accepting_orders === 1 || row.accepting_orders === 'true' || row.accepting_orders === 't';
+    };
+
+    const handleQuery = function(origMethod: any, context: any, textOrConfig: any, values: any, callback: any) {
+      if (typeof textOrConfig === 'object' && textOrConfig !== null) {
+        if (textOrConfig.values) {
+          textOrConfig.values = sanitizeValues(textOrConfig.values);
+        }
+        if (textOrConfig.text) {
+          textOrConfig.text = fixJsonArraySql(textOrConfig.text);
+        }
+      } else if (typeof textOrConfig === 'string') {
+        textOrConfig = fixJsonArraySql(textOrConfig);
+      } else if (values && Array.isArray(values)) {
+        values = sanitizeValues(values);
+      }
+      return origMethod.call(context, textOrConfig, values, callback).then((result: any) => {
+        if (result && result.rows) {
+          result.rows.forEach(sanitizeRow);
+        }
+        return result;
+      });
+    };
+
+    const origQuery = pool.query;
+    pool.query = function(textOrConfig: any, values: any, callback: any) {
+      return handleQuery(origQuery, this, textOrConfig, values, callback);
+    };
+
+    const origConnect = pool.connect;
+    pool.connect = async function() {
+      const client = await origConnect.call(this);
+      const origClientQuery = client.query;
+      client.query = function(textOrConfig: any, values: any, callback: any) {
+        return handleQuery(origClientQuery, this, textOrConfig, values, callback);
+      };
+      return client;
+    };
+
+    db = drizzleNode(pool, { schema, casing: 'snake_case' });
+  } catch (e) {
+    console.error('Failed to init pg-mem, falling back to PgPool', e);
+    pool = new PgPool({ connectionString: env.DATABASE_URL });
+    db = drizzleNode(pool, { schema, casing: 'snake_case' });
+  }
 } else {
-  neonConfig.webSocketConstructor = ws;
-  pool = new NeonPool({ connectionString: env.DATABASE_URL });
-  db = drizzleNeon(pool, { schema });
+  const isLocal = env.DATABASE_URL.includes('localhost') || env.DATABASE_URL.includes('127.0.0.1') || env.DATABASE_URL.includes('postgres://postgres');
+  if (isLocal) {
+    pool = new PgPool({ connectionString: env.DATABASE_URL });
+    db = drizzleNode(pool, { schema, casing: 'snake_case' });
+  } else {
+    neonConfig.webSocketConstructor = ws;
+    pool = new NeonPool({ connectionString: env.DATABASE_URL });
+    db = drizzleNeon(pool, { schema });
+  }
 }
 
 export { db, pool };

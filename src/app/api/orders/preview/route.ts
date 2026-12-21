@@ -6,7 +6,7 @@ export async function POST(req: Request) {
   try {
     const user = await resolveUserFromRequest(req);
     const body = await req.json().catch(() => ({}));
-    const preview = await previewOrderService(user.id, body.addressId);
+    const preview = await previewOrderService(user.id, body.addressId, body.extraConstraints);
     return NextResponse.json(preview);
   } catch (err: any) {
     const code = err.code || 'VALIDATION';

@@ -14,7 +14,7 @@ export const users = pgTable('users', {
   passwordHash: text('password_hash'),                 // null for eval users
   name: text('name').notNull().default('Guest'),
   diet: dietEnum('diet').notNull().default('veg'),
-  allergens: text('allergens').array().notNull().default(sql`'{}'::text[]`),  // canonical tokens
+  allergens: jsonb('allergens').notNull().default(sql`'[]'::jsonb`),  // canonical tokens
   budgetPaise: integer('budget_paise').notNull().default(50000),
   city: text('city').notNull(),
   isEval: boolean('is_eval').notNull().default(false),
@@ -51,7 +51,7 @@ export const restaurants = pgTable('restaurants', {
   name: text('name').notNull(),
   city: text('city').notNull(),
   locality: text('locality'),
-  cuisines: text('cuisines').array().notNull(),
+  cuisines: jsonb('cuisines').notNull().default(sql`'[]'::jsonb`),
   lat: doublePrecision('lat').notNull(),
   lng: doublePrecision('lng').notNull(),
   rating: real('rating').notNull().default(0),
@@ -92,7 +92,7 @@ export const dishes = pgTable('dishes', {
   pricePaise: integer('price_paise').notNull(),
   dietRank: smallint('diet_rank').notNull(),           // 0 jain · 1 veg · 2 egg · 3 non-veg
   spiceLevel: smallint('spice_level').notNull().default(0), // 0–3
-  allergens: text('allergens').array().notNull().default(sql`'{}'::text[]`), // canonical tokens
+  allergens: jsonb('allergens').notNull().default(sql`'[]'::jsonb`), // canonical tokens
   allergensKnown: boolean('allergens_known').notNull().default(true),
   prepMin: smallint('prep_min').notNull().default(20),
   rating: real('rating'),
@@ -127,20 +127,20 @@ export const cartItems = pgTable('cart_items', {
 }));
 
 export const orderPreviews = pgTable('order_previews', {
-  id: text('id').primaryKey(),                         // confirmation_id (HMAC-signed)
+  id: text('id').primaryKey(),                         // confirmation_id (HMAC-signed, see §P2.3)
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   cartId: uuid('cart_id').notNull().references(() => carts.id, { onDelete: 'cascade' }),
   cartHash: text('cart_hash').notNull(),
   addressId: uuid('address_id').notNull().references(() => addresses.id),
   restaurantId: text('restaurant_id').notNull().references(() => restaurants.id),
   totalPaise: integer('total_paise').notNull(),
-  requiredAcks: text('required_acks').array().notNull().default(sql`'{}'::text[]`), // HIGH_VALUE | OVER_BUDGET
+  requiredAcks: jsonb('required_acks').notNull().default(sql`'[]'::jsonb`), // HIGH_VALUE | OVER_BUDGET
   snapshot: jsonb('snapshot').notNull(),               // exact priced lines shown to the user
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   consumedAt: timestamp('consumed_at', { withTimezone: true }),
   voidedAt: timestamp('voided_at', { withTimezone: true }),
   voidReason: text('void_reason'),                     // SUPERSEDED | CART_MUTATED | GUARD_FAIL | CART_CHANGED
-  challengedAt: timestamp('challenged_at', { withTimezone: true }),
+  challengedAt: timestamp('challenged_at', { withTimezone: true }), // set (and committed) by the first place_order that lacked a required ack
   createdAt: now(),
 }, t => ({ userIdx: index('prev_user_idx').on(t.userId, t.createdAt) }));
 
@@ -157,7 +157,7 @@ export const orders = pgTable('orders', {
   totalPaise: integer('total_paise').notNull(),
   prepMin: smallint('prep_min').notNull(),
   travelMin: smallint('travel_min').notNull(),
-  etaMin: smallint('eta_min').notNull(),
+  etaMin: smallint('eta_min').notNull(),               // = prepMin + travelMin (+ fixed handoff buffer)
   placedAt: timestamp('placed_at', { withTimezone: true }).notNull().defaultNow(),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
 }, t => ({
@@ -179,12 +179,12 @@ export const orderEvents = pgTable('order_events', {
   orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'cascade' }),
   status: orderStatus('status').notNull(),
   at: timestamp('at', { withTimezone: true }).notNull(),
-}, t => ({ uq: uniqueIndex('oe_uq').on(t.orderId, t.status) }));
+}, t => ({ uq: uniqueIndex('oe_uq').on(t.orderId, t.status) }));   // makes materialisation idempotent
 
 export const chatThreads = pgTable('chat_threads', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  state: jsonb('state').notNull().default({}),
+  state: jsonb('state').notNull().default({}),         // Genie confirmation-gate state (§P3.4)
   messages: jsonb('messages').notNull().default([]),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, t => ({ userIdx: index('thread_user_idx').on(t.userId, t.updatedAt) }));
@@ -192,10 +192,10 @@ export const chatThreads = pgTable('chat_threads', {
 export const toolAuditLog = pgTable('tool_audit_log', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
-  source: text('source').notNull(),
+  source: text('source').notNull(),                    // 'mcp' | 'rest' | 'genie'
   tool: text('tool').notNull(),
   args: jsonb('args'),
-  outcome: text('outcome').notNull(),
+  outcome: text('outcome').notNull(),                  // 'ok' | 'blocked' | 'error'
   errorCode: text('error_code'),
   latencyMs: integer('latency_ms'),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),

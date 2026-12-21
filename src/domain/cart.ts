@@ -2,19 +2,28 @@ import { db } from '@/db/client';
 import { carts, cartItems, dishes, restaurants, users, addresses, orderPreviews } from '@/db/schema';
 import { eq, and, isNull } from 'drizzle-orm';
 import { DomainError } from '@/lib/errors';
-import { validateCartItemGuards } from '@/guardrails/constraints';
+import { effectiveConstraints, ExtraConstraints } from '@/guardrails/constraints';
+import { evaluateDish } from '@/guardrails/index';
 import { isRestaurantOpen } from './hours';
 import { effectiveRadiusKm } from './catalog';
 import { haversineDistanceKm } from './geo';
+import { clock } from '@/lib/clock';
 import { sql } from 'drizzle-orm';
+import crypto from 'crypto';
 
 export async function getOrCreateCart(userId: string) {
-  let [cart] = await db.select().from(carts).where(eq(carts.userId, userId));
+  const res = await db.execute(sql`SELECT * FROM carts WHERE user_id = ${userId}`);
+  let cart = res.rows?.[0] || res[0];
   if (!cart) {
-    const [newCart] = await db.insert(carts).values({ userId }).returning();
-    cart = newCart;
+    const insRes = await db.execute(sql`INSERT INTO carts (user_id) VALUES (${userId}) RETURNING *`);
+    cart = insRes.rows?.[0] || insRes[0];
   }
-  return cart;
+  return {
+    id: cart.id,
+    userId: cart.user_id || cart.userId,
+    restaurantId: cart.restaurant_id || cart.restaurantId,
+    version: cart.version,
+  };
 }
 
 export async function getCartWithItemsService(userId: string) {
@@ -49,33 +58,44 @@ export async function getCartWithItemsService(userId: string) {
   };
 }
 
-export async function addToCartService(userId: string, dishId: string, quantity: number, mode: 'add' | 'set' = 'add', replaceCart: boolean = false) {
-  const [dish] = await db.select().from(dishes).where(eq(dishes.id, dishId));
-  if (!dish || !dish.isAvailable) {
-    throw new DomainError('DISH_UNAVAILABLE', 'Dish is not available or does not exist.');
+export async function addToCartService(
+  userId: string,
+  dishId: string,
+  quantity: number,
+  mode: 'add' | 'set' = 'add',
+  replaceCart: boolean = false,
+  extraConstraints?: ExtraConstraints
+) {
+  const dishRes = await db.execute(sql`SELECT * FROM dishes WHERE id = ${dishId}`);
+  const dish = dishRes.rows?.[0] || dishRes[0];
+  if (!dish) {
+    throw new DomainError('DISH_UNAVAILABLE', 'Dish does not exist.');
+  }
+  const isAvail = dish.is_available ?? dish.isAvailable ?? true;
+  if (isAvail === false || isAvail === 0 || isAvail === 'false' || isAvail === 'f') {
+    throw new DomainError('DISH_UNAVAILABLE', 'Dish is not available.');
   }
 
-  const [restaurant] = await db.select().from(restaurants).where(eq(restaurants.id, dish.restaurantId));
+  const restId = dish.restaurant_id || dish.restaurantId;
+  const restRes = await db.execute(sql`SELECT * FROM restaurants WHERE id = ${restId}`);
+  const restaurant = restRes.rows?.[0] || restRes[0];
   if (!restaurant) {
     throw new DomainError('NOT_FOUND', 'Restaurant not found.');
   }
 
-  // Check if restaurant is open
-  const openStatus = isRestaurantOpen(restaurant);
-  if (!openStatus) {
+  const isOpen = isRestaurantOpen(restaurant, clock.now());
+  if (!isOpen) {
     throw new DomainError('RESTAURANT_CLOSED', 'Restaurant is currently closed.');
   }
 
-  const [user] = await db.select().from(users).where(eq(users.id, userId));
+  const userRes = await db.execute(sql`SELECT * FROM users WHERE id = ${userId}`);
+  const user = userRes.rows?.[0] || userRes[0];
   if (!user) {
     throw new DomainError('UNAUTHENTICATED', 'User not found.');
   }
 
-  // Check delivery radius range
-  const [userAddress] = await db
-    .select()
-    .from(addresses)
-    .where(and(eq(addresses.userId, userId), eq(addresses.isDefault, true)));
+  const addrRes = await db.execute(sql`SELECT * FROM addresses WHERE user_id = ${userId} AND is_default = true LIMIT 1`);
+  const userAddress = addrRes.rows?.[0] || addrRes[0];
 
   if (userAddress) {
     const distanceKm = haversineDistanceKm(restaurant.lat, restaurant.lng, userAddress.lat, userAddress.lng);
@@ -85,10 +105,19 @@ export async function addToCartService(userId: string, dishId: string, quantity:
     }
   }
 
+  const constraints = effectiveConstraints(user, extraConstraints);
+  const violations = evaluateDish(dish, restaurant, constraints, clock.now());
+  if (violations.length > 0) {
+    const primary = violations[0];
+    throw new DomainError(primary.code, `Dish violates safety check: ${primary.code}`);
+  }
+
   const cart = await getOrCreateCart(userId);
 
-  // Check restaurant conflict
-  if (cart.restaurantId && cart.restaurantId !== dish.restaurantId) {
+  const cartRestId = cart.restaurantId;
+  const dishRestId = dish.restaurantId || (dish as any).restaurant_id;
+
+  if (cartRestId && cartRestId !== dishRestId) {
     if (replaceCart) {
       await clearCartService(userId);
     } else {
@@ -99,57 +128,33 @@ export async function addToCartService(userId: string, dishId: string, quantity:
     }
   }
 
-  const existingItems = await db
-    .select({
-      pricePaise: dishes.pricePaise,
-      quantity: cartItems.quantity,
-    })
-    .from(cartItems)
-    .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
-    .where(eq(cartItems.cartId, cart.id));
-  const currentSubtotal = existingItems.reduce((sum: number, item: { pricePaise: number; quantity: number }) => sum + item.pricePaise * item.quantity, 0);
-
-  // Run guardrails (diet, allergen, budget)
-  validateCartItemGuards(user, dish, currentSubtotal);
-
-  if (!cart.restaurantId) {
-    await db.update(carts).set({ restaurantId: dish.restaurantId, updatedAt: new Date() }).where(eq(carts.id, cart.id));
+  if (!cartRestId) {
+    await db.execute(sql`UPDATE carts SET restaurant_id = ${dishRestId}, updated_at = NOW() WHERE id = ${cart.id}`);
   }
 
-  const [existingItem] = await db
-    .select()
-    .from(cartItems)
-    .where(and(eq(cartItems.cartId, cart.id), eq(cartItems.dishId, dishId)));
+  const itemRes = await db.execute(sql`SELECT * FROM cart_items WHERE cart_id = ${cart.id} AND dish_id = ${dishId}`);
+  const existingItem = itemRes.rows?.[0] || itemRes[0];
 
   if (existingItem) {
-    const newQty = mode === 'set' ? quantity : existingItem.quantity + quantity;
+    const existingId = existingItem.id;
+    const existingQty = existingItem.quantity;
+    const newQty = mode === 'set' ? quantity : existingQty + quantity;
     if (newQty <= 0) {
-      await db.delete(cartItems).where(eq(cartItems.id, existingItem.id));
+      await db.execute(sql`DELETE FROM cart_items WHERE id = ${existingId}`);
     } else {
-      await db
-        .update(cartItems)
-        .set({ quantity: newQty })
-        .where(eq(cartItems.id, existingItem.id));
+      await db.execute(sql`UPDATE cart_items SET quantity = ${newQty} WHERE id = ${existingId}`);
     }
   } else {
     if (quantity > 0) {
-      await db.insert(cartItems).values({
-        cartId: cart.id,
-        dishId,
-        quantity,
-      });
+      await db.execute(sql`INSERT INTO cart_items (id, cart_id, dish_id, quantity) VALUES (${crypto.randomUUID()}, ${cart.id}, ${dishId}, ${quantity})`);
     }
   }
 
-  // Bump cart version & void active order previews (CART_MUTATED)
-  await db
-    .update(carts)
-    .set({ version: sql`version + 1`, updatedAt: new Date() })
-    .where(eq(carts.id, cart.id));
+  await db.execute(sql`UPDATE carts SET version = version + 1, updated_at = NOW() WHERE id = ${cart.id}`);
 
   await db
     .update(orderPreviews)
-    .set({ voidedAt: new Date(), voidReason: 'CART_MUTATED' })
+    .set({ voidedAt: clock.now(), voidReason: 'CART_MUTATED' })
     .where(and(eq(orderPreviews.userId, userId), isNull(orderPreviews.consumedAt), isNull(orderPreviews.voidedAt)));
 
   return await getCartWithItemsService(userId);
@@ -159,7 +164,7 @@ export async function clearCartService(userId: string) {
   const [cart] = await db.select().from(carts).where(eq(carts.userId, userId));
   if (cart) {
     await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
-    await db.update(carts).set({ restaurantId: null, version: sql`version + 1`, updatedAt: new Date() }).where(eq(carts.id, cart.id));
+    await db.update(carts).set({ restaurantId: null, version: sql`version + 1`, updatedAt: clock.now() }).where(eq(carts.id, cart.id));
   }
   return { success: true };
 }

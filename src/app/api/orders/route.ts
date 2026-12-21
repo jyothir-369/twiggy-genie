@@ -6,13 +6,13 @@ export async function POST(req: Request) {
   try {
     const user = await resolveUserFromRequest(req);
     const body = await req.json();
-    const { confirmationId, addressId } = body;
+    const { confirmationId, acknowledged } = body;
 
     if (!confirmationId) {
       return NextResponse.json({ error: { code: 'CONFIRMATION_INVALID', message: 'confirmationId is required to place an order. Run preview first.' } }, { status: 400 });
     }
 
-    const order = await placeOrderService(user.id, confirmationId, addressId);
+    const order = await placeOrderService(user.id, confirmationId, acknowledged);
     return NextResponse.json(order);
   } catch (err: any) {
     const code = err.code || 'VALIDATION';

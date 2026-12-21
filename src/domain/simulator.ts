@@ -1,8 +1,8 @@
 import { clock } from '@/lib/clock';
 import { env } from '@/lib/env';
 import { db } from '@/db/client';
-import { orders, orderEvents } from '@/db/schema';
-import { eq } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
+import crypto from 'crypto';
 
 export type Status = 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
 
@@ -26,17 +26,32 @@ export function computeCurrentOrderStatus(o: { status: Status; prepMin?: number;
 }
 
 export async function syncOrder(orderId: string, now: Date = clock.now()) {
-  const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
-  if (!order || order.status === 'CANCELLED') return order;
+  const res = await db.execute(sql`SELECT * FROM orders WHERE id = ${orderId}`);
+  const raw = res.rows?.[0] || res[0];
+  if (!raw) return null;
+
+  const order = {
+    id: raw.id,
+    userId: raw.user_id || raw.userId,
+    restaurantId: raw.restaurant_id || raw.restaurantId,
+    addressId: raw.address_id || raw.addressId,
+    status: raw.status as Status,
+    prepMin: raw.prep_min || raw.prepMin || 20,
+    travelMin: raw.travel_min || raw.travelMin || 30,
+    etaMin: raw.eta_min || raw.etaMin || 50,
+    placedAt: new Date(raw.placed_at || raw.placedAt),
+  };
+
+  if (order.status === 'CANCELLED') return order;
 
   const currentSimStatus = statusAt(order, now);
   if (currentSimStatus !== order.status) {
-    await db.update(orders).set({ status: currentSimStatus }).where(eq(orders.id, orderId));
-    await db.insert(orderEvents).values({
-      orderId,
-      status: currentSimStatus,
-      at: now,
-    }).onConflictDoNothing();
+    await db.execute(sql`UPDATE orders SET status = ${currentSimStatus} WHERE id = ${orderId}`);
+    await db.execute(sql`
+      INSERT INTO order_events (id, order_id, status, at)
+      VALUES (${crypto.randomUUID()}, ${orderId}, ${currentSimStatus}, NOW())
+      ON CONFLICT DO NOTHING
+    `);
   }
   return { ...order, status: currentSimStatus };
 }

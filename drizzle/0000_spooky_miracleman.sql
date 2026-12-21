@@ -67,7 +67,7 @@ CREATE TABLE "dishes" (
 	"price_paise" integer NOT NULL,
 	"diet_rank" smallint NOT NULL,
 	"spice_level" smallint DEFAULT 0 NOT NULL,
-	"allergens" text[] DEFAULT '{}'::text[] NOT NULL,
+	"allergens" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"allergens_known" boolean DEFAULT true NOT NULL,
 	"prep_min" smallint DEFAULT 20 NOT NULL,
 	"rating" real,
@@ -101,7 +101,7 @@ CREATE TABLE "order_previews" (
 	"address_id" uuid NOT NULL,
 	"restaurant_id" text NOT NULL,
 	"total_paise" integer NOT NULL,
-	"required_acks" text[] DEFAULT '{}'::text[] NOT NULL,
+	"required_acks" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"snapshot" jsonb NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
 	"consumed_at" timestamp with time zone,
@@ -135,7 +135,7 @@ CREATE TABLE "restaurants" (
 	"name" text NOT NULL,
 	"city" text NOT NULL,
 	"locality" text,
-	"cuisines" text[] NOT NULL,
+	"cuisines" jsonb NOT NULL,
 	"lat" double precision NOT NULL,
 	"lng" double precision NOT NULL,
 	"rating" real DEFAULT 0 NOT NULL,
@@ -170,7 +170,7 @@ CREATE TABLE "users" (
 	"password_hash" text,
 	"name" text DEFAULT 'Guest' NOT NULL,
 	"diet" "diet" DEFAULT 'veg' NOT NULL,
-	"allergens" text[] DEFAULT '{}'::text[] NOT NULL,
+	"allergens" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"budget_paise" integer DEFAULT 50000 NOT NULL,
 	"city" text NOT NULL,
 	"is_eval" boolean DEFAULT false NOT NULL,
@@ -206,7 +206,6 @@ CREATE INDEX "thread_user_idx" ON "chat_threads" USING btree ("user_id","updated
 CREATE INDEX "dish_rest_idx" ON "dishes" USING btree ("restaurant_id","is_available");--> statement-breakpoint
 CREATE INDEX "dish_rest_price_idx" ON "dishes" USING btree ("restaurant_id","price_paise");--> statement-breakpoint
 CREATE INDEX "dish_diet_idx" ON "dishes" USING btree ("diet_rank");--> statement-breakpoint
-CREATE INDEX "dish_allergen_gin" ON "dishes" USING gin ("allergens");--> statement-breakpoint
 CREATE INDEX "dish_name_trgm" ON "dishes" USING gin ("name" gin_trgm_ops);--> statement-breakpoint
 CREATE UNIQUE INDEX "oe_uq" ON "order_events" USING btree ("order_id","status");--> statement-breakpoint
 CREATE INDEX "oi_order_idx" ON "order_items" USING btree ("order_id");--> statement-breakpoint
@@ -214,7 +213,6 @@ CREATE INDEX "prev_user_idx" ON "order_previews" USING btree ("user_id","created
 CREATE INDEX "order_user_idx" ON "orders" USING btree ("user_id","placed_at");--> statement-breakpoint
 CREATE INDEX "order_status_idx" ON "orders" USING btree ("status");--> statement-breakpoint
 CREATE INDEX "rest_city_idx" ON "restaurants" USING btree ("city","accepting_orders");--> statement-breakpoint
-CREATE INDEX "rest_cuisine_gin" ON "restaurants" USING gin ("cuisines");--> statement-breakpoint
 CREATE INDEX "rest_rating_idx" ON "restaurants" USING btree ("rating");--> statement-breakpoint
 CREATE INDEX "audit_user_idx" ON "tool_audit_log" USING btree ("user_id","at");--> statement-breakpoint
 CREATE INDEX "users_eval_idx" ON "users" USING btree ("is_eval","created_at");

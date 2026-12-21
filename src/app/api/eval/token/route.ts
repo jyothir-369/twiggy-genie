@@ -6,6 +6,7 @@ import { toPaise } from '@/lib/money';
 import { hasEvalBypass, checkRateLimit } from '@/lib/rateLimit';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
+import crypto from 'crypto';
 
 const CITY_ALIASES: Record<string, string> = {
   'bangalore': 'Bengaluru',
@@ -49,23 +50,27 @@ export async function POST(req: Request) {
     }
 
     const [anchor] = await db.select().from(cityAnchors).where(eq(cityAnchors.city, resolvedCityName));
-    const anchorLat = anchor ? anchor.lat : 12.9716;
-    const anchorLng = anchor ? anchor.lng : 77.5946;
+    const anchorLat = typeof anchor?.lat === 'number' ? anchor.lat : 12.9716;
+    const anchorLng = typeof anchor?.lng === 'number' ? anchor.lng : 77.5946;
+
+    const userId = crypto.randomUUID();
 
     const { token } = await db.transaction(async (tx: any) => {
-      const [u] = await tx.insert(users).values({
+      await tx.insert(users).values({
+        id: userId,
         email: null,
         passwordHash: null,
         name: 'Eval User',
         diet: body.diet,
-        allergens: body.allergens,
+        allergens: body.allergens || [],
         budgetPaise: toPaise(body.budget),
         city: resolvedCityName,
         isEval: true,
-      }).returning();
+      });
 
       await tx.insert(addresses).values({
-        userId: u.id,
+        id: crypto.randomUUID(),
+        userId,
         label: 'Home',
         line1: 'Eval Address',
         city: resolvedCityName,
@@ -75,14 +80,16 @@ export async function POST(req: Request) {
       });
 
       await tx.insert(carts).values({
-        userId: u.id,
+        id: crypto.randomUUID(),
+        userId,
       });
 
       const { rawToken, tokenHash } = generateApiToken();
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
       await tx.insert(apiTokens).values({
-        userId: u.id,
+        id: crypto.randomUUID(),
+        userId,
         tokenHash,
         kind: 'eval',
         expiresAt,
@@ -93,6 +100,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ token });
   } catch (err: any) {
-    return NextResponse.json({ error: { code: 'VALIDATION', message: err.message } }, { status: 400 });
+    console.error('evalToken error:', err);
+    return NextResponse.json({ error: { code: 'VALIDATION', message: err.message, stack: err.stack } }, { status: 400 });
   }
 }

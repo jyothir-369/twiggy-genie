@@ -17,7 +17,8 @@ export type ErrorCode =
   | 'CONFIRMATION_VOID'
   | 'ACK_REQUIRED'
   | 'ORDER_NOT_CANCELLABLE'
-  | 'RATE_LIMITED';
+  | 'RATE_LIMITED'
+  | 'SPICE_EXCEEDED';
 
 export class DomainError extends Error {
   constructor(

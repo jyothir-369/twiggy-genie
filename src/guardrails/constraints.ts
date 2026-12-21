@@ -1,34 +1,43 @@
-import { checkDiet } from './diet';
-import { checkAllergens } from './allergens';
-import { DomainError } from '@/lib/errors';
+import { DIET_RANK, Diet } from './diet';
+import { normalizeAllergens } from './allergens';
+import { toPaise } from '@/lib/money';
 
-export function validateCartItemGuards(
-  user: { diet: 'jain' | 'veg' | 'eggetarian' | 'nonveg'; allergens: string[]; budgetPaise: number },
-  dish: { name: string; dietRank: number; allergens: string[]; pricePaise: number },
-  currentCartTotalPaise: number
-) {
-  if (!checkDiet(user.diet, dish)) {
-    throw new DomainError(
-      'DIET_VIOLATION',
-      `Dish "${dish.name}" violates user diet preference (${user.diet}).`,
-      `Switch to a ${user.diet}-friendly dish.`
-    );
-  }
+export type Constraints = {
+  dietRank: 0 | 1 | 2 | 3;
+  allergens: string[];
+  maxSpice?: 0 | 1 | 2 | 3;
+  budgetHardPaise?: number;
+};
 
-  const allergenCheck = checkAllergens(user.allergens, dish.allergens);
-  if (allergenCheck.hasConflict) {
-    throw new DomainError(
-      'ALLERGEN_VIOLATION',
-      `Dish "${dish.name}" contains allergens matching user profile: ${allergenCheck.conflictingAllergens.join(', ')}.`,
-      `Choose a dish without your allergens.`
-    );
-  }
+export type Profile = {
+  diet: 'jain' | 'veg' | 'eggetarian' | 'nonveg';
+  allergens: string[];
+  budgetPaise?: number;
+};
 
-  if (currentCartTotalPaise + dish.pricePaise > user.budgetPaise * 2) {
-    throw new DomainError(
-      'BUDGET_EXCEEDED',
-      `Adding this dish exceeds reasonable budget limits.`,
-      `Review your budget settings.`
-    );
-  }
+export type ExtraConstraints = {
+  diet?: 'jain' | 'veg' | 'eggetarian' | 'nonveg';
+  exclude_allergens?: string[];
+  max_spice?: 0 | 1 | 2 | 3;
+  budget_max_inr?: number;
+};
+
+export function effectiveConstraints(profile: Profile, extra?: ExtraConstraints): Constraints {
+  const profileRank = DIET_RANK[profile.diet] ?? 3;
+  const extraRank = extra?.diet ? DIET_RANK[extra.diet] : 3;
+  const dietRank = Math.min(profileRank, extraRank) as 0 | 1 | 2 | 3;
+
+  const profileAllergens = normalizeAllergens(profile.allergens || []);
+  const extraAllergens = normalizeAllergens(extra?.exclude_allergens || []);
+  const allergens = Array.from(new Set([...profileAllergens, ...extraAllergens]));
+
+  const maxSpice = extra?.max_spice;
+  const budgetHardPaise = extra?.budget_max_inr ? toPaise(extra.budget_max_inr) : undefined;
+
+  return {
+    dietRank,
+    allergens,
+    maxSpice,
+    budgetHardPaise,
+  };
 }
