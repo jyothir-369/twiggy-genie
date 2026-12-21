@@ -6,7 +6,8 @@ export async function POST(req: Request) {
   try {
     const user = await resolveUserFromRequest(req);
     const body = await req.json();
-    const { confirmationId, acknowledged } = body;
+    const confirmationId = body.confirmationId || body.confirmation_id;
+    const acknowledged = body.acknowledged;
 
     if (!confirmationId) {
       return NextResponse.json({ error: { code: 'CONFIRMATION_INVALID', message: 'confirmationId is required to place an order. Run preview first.' } }, { status: 400 });

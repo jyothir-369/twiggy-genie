@@ -11,7 +11,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json(cancelled);
   } catch (err: any) {
     const code = err.code || 'VALIDATION';
-    const status = code === 'UNAUTHENTICATED' ? 401 : 400;
+    const status = code === 'UNAUTHENTICATED' ? 401 : code === 'NOT_FOUND' ? 404 : code === 'ORDER_NOT_CANCELLABLE' ? 409 : 400;
     return NextResponse.json({ error: { code, message: err.message } }, { status });
   }
 }

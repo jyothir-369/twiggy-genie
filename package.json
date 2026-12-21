@@ -12,10 +12,14 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.147",
+    "@ai-sdk/openai": "^4.0.142",
+    "@ai-sdk/react": "^4.0.212",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@neondatabase/serverless": "^0.10.4",
     "@node-rs/argon2": "^1.8.3",
     "@types/pg": "^8.23.1",
+    "ai": "^7.1.16",
     "drizzle-orm": "^0.38.4",
     "jose": "^5.9.6",
     "nanoid": "^5.0.9",
