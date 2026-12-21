@@ -32,7 +32,7 @@ export function buildMcpServer(user: any) {
           structuredContent: result,
         };
       } catch (err: any) {
-        console.error(`MCP Tool ${toolName} error:`, err);
+        console.error('MCP TOOL EXCEPTION CAUGHT:', err, err?.stack);
         const latency = Date.now() - start;
         const code: ErrorCode = err instanceof DomainError ? err.code : 'VALIDATION';
         const message = err.message || 'Internal error';

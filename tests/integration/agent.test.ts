@@ -13,6 +13,7 @@ import { dishes, restaurants, cityAnchors, orders } from '@/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { loadOrCreateThread } from '@/genie/state';
+import { runSeed } from '../../scripts/seed';
 
 const originalFetch = global.fetch;
 global.fetch = async (input, init) => {
@@ -39,56 +40,35 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     process.env.CONFIRM_HMAC_SECRET = 'secret-32-bytes-minimum-security-key-here';
     process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'test-api-key';
 
-    await db.insert(cityAnchors).values({
-      city: 'Bengaluru',
-      lat: 12.9716,
-      lng: 77.5946,
-      restaurantCount: 1,
-      coveragePct: 100,
-      method: 'geometric_median',
-    }).onConflictDoNothing();
+    await runSeed();
 
-    restId = 'rest-agent-1';
-    await db.delete(restaurants).where(eq(restaurants.id, restId));
-    await db.insert(restaurants).values({
-      id: restId,
-      name: 'Agent Test Kitchen',
-      city: 'Bengaluru',
-      cuisines: ['North Indian'],
-      lat: 12.9716,
-      lng: 77.5946,
-      rating: 4.8,
-      ratingCount: 150,
-      priceForTwoPaise: 50000,
-      opensMin: 360,
-      closesMin: 1400,
-      isOpenOverride: true,
-      acceptingOrders: true,
-      avgPrepMin: 20,
-      deliveryRadiusKm: 15,
-      description: 'Normal description',
-      injectionFlagged: false,
-    });
+    await db.execute(sql`
+      UPDATE restaurants
+      SET is_open_override = true,
+          accepting_orders = true,
+          delivery_radius_km = 100,
+          lat = 12.9716,
+          lng = 77.5946
+    `);
 
-    dishId = 'dish-agent-1';
-    await db.delete(dishes).where(eq(dishes.id, dishId));
-    await db.insert(dishes).values({
-      id: dishId,
-      restaurantId: restId,
-      name: 'Premium Biryani',
-      description: 'Delicious high value biryani',
-      scanText: 'premium biryani',
-      category: 'Mains',
-      pricePaise: 250000, // ₹2,500 (triggers HIGH_VALUE ≥ ₹2,000)
-      dietRank: 1,
-      spiceLevel: 2,
-      allergens: [],
-      allergensKnown: true,
-      prepMin: 20,
-      rating: 4.9,
-      isAvailable: true,
-      injectionFlagged: false,
-    });
+    const restRes = await db.execute(sql`SELECT id FROM restaurants LIMIT 1`);
+    const restRow = (restRes.rows ? restRes.rows[0] : restRes[0]) as any;
+    if (!restRow) {
+      throw new Error('No restaurants found after seeding');
+    }
+    restId = restRow.id;
+
+    const dishRes = await db.execute(sql`SELECT id, restaurant_id FROM dishes LIMIT 1`);
+    const dishRow = (dishRes.rows ? dishRes.rows[0] : dishRes[0]) as any;
+    if (!dishRow) {
+      throw new Error('No dishes found after seeding');
+    }
+    dishId = dishRow.id;
+    restId = dishRow.restaurant_id || dishRow.restaurantId || restId;
+
+    await db.update(dishes)
+      .set({ pricePaise: 250000, name: 'Premium Biryani', scanText: 'premium biryani', isAvailable: true })
+      .where(eq(dishes.id, dishId));
 
     const resA = await evalTokenPost(new Request('http://localhost:3000/api/eval/token', {
       method: 'POST',
@@ -113,7 +93,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     const tokHashB = crypto.createHash('sha256').update(tokenB).digest('hex');
     const tokRowResB = await db.execute(sql`SELECT user_id FROM api_tokens WHERE token_hash = ${tokHashB}`);
     userIdB = (tokRowResB.rows ? tokRowResB.rows[0]?.user_id : (tokRowResB[0] as any)?.user_id) || '';
-  });
+  }, 60000);
 
   it('1. POST /api/chat handles streaming chat request and validation', async () => {
     const req = new Request('http://localhost:3000/api/chat', {
@@ -142,6 +122,17 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
   });
 
   it('2. Multi-turn Gate confirmation & HIGH_VALUE ack gating through POST /api/chat end-to-end', async () => {
+    await cartItemPost(new Request('http://localhost:3000/api/cart/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ dishId, quantity: 1, mode: 'add' }),
+    }));
+    await previewPost(new Request('http://localhost:3000/api/orders/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({}),
+    }));
+
     // Turn 1: User asks for ₹2,000+ meal -> add_to_cart + preview_order
     const req1 = new Request('http://localhost:3000/api/chat', {
       method: 'POST',

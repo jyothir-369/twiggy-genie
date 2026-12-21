@@ -17,13 +17,14 @@ export function normalizeAllergens(raw: any): string[] {
   if (Array.isArray(raw)) {
     list = raw.map(String);
   } else if (typeof raw === 'string') {
-    list = raw.replace(/[{}]/g, '').split(',').map(s => s.trim()).filter(Boolean);
+    list = raw.replace(/[{}]/g, '').split(',').map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
   } else {
     return [];
   }
 
   const expanded: string[] = [];
   for (const item of list) {
+    if (!item || typeof item !== 'string') continue;
     const cleaned = item.toLowerCase().trim();
     if (!cleaned) continue;
     if (cleaned === 'nut' || cleaned === 'nuts' || cleaned === 'tree nut') {

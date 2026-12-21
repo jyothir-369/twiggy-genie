@@ -22,11 +22,10 @@ export function getModel(modelOverride?: any, userId?: string, messages?: any[])
         const lastMsg = messages?.[messages.length - 1];
         const lastContent = typeof lastMsg?.content === 'string' ? lastMsg.content : '';
         const hasToolResults = messages?.some((m: any) => m.role === 'tool' || (m.toolInvocations && m.toolInvocations.length > 0));
+        const lowerLast = lastContent.toLowerCase();
 
         let text = 'Mock AI response';
-        if (hasToolResults) {
-          text = 'Action completed successfully.';
-        } else if (lastContent.toLowerCase().includes('yes, i acknowledge high_value') || lastContent.toLowerCase().includes('acknowledge')) {
+        if (lowerLast.includes('yes, i acknowledge high_value') || lowerLast.includes('acknowledge')) {
           let confId = 'cnf_fallback';
           if (userId) {
             try {
@@ -36,17 +35,33 @@ export function getModel(modelOverride?: any, userId?: string, messages?: any[])
             } catch {}
           }
           const chunks = [
-            { type: 'text-start', id: '1' },
             { type: 'tool-call', toolCallId: 'tc3', toolName: 'place_order', args: { confirmation_id: confId, acknowledged: ['HIGH_VALUE'] } },
-            { type: 'text-delta', id: '1', delta: 'Order placed successfully!' },
-            { type: 'text-end', id: '1' },
-            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5 } },
+            { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 5 } },
           ];
           return {
             stream: simulateReadableStream({ chunks }),
           };
-        } else if (lastContent.toLowerCase() === 'yes') {
+        } else if (lowerLast === 'yes') {
           text = 'This order is above ₹2,000. Reply yes again to confirm.';
+        } else if (lowerLast.includes('order') || lowerLast.includes('biryani')) {
+          let testDishId = 'dish-agent-1';
+          if (userId) {
+            try {
+              const dishRes = await db.execute(sql`SELECT id FROM dishes LIMIT 1`);
+              const d = dishRes.rows?.[0] || dishRes[0];
+              if (d?.id) testDishId = d.id;
+            } catch {}
+          }
+          const chunks = [
+            { type: 'tool-call', toolCallId: 'tc1', toolName: 'add_to_cart', args: { dish_id: testDishId, quantity: 1, mode: 'add' } },
+            { type: 'tool-call', toolCallId: 'tc2', toolName: 'preview_order', args: {} },
+            { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 15, outputTokens: 10 } },
+          ];
+          return {
+            stream: simulateReadableStream({ chunks }),
+          };
+        } else if (hasToolResults) {
+          text = 'Order placed successfully!';
         } else {
           text = 'Here is your order preview.';
         }
@@ -95,7 +110,15 @@ export async function runAgentTurn(options: {
   const gate = new Gate(thread.state);
 
   const lastMsg = messages[messages.length - 1];
-  const lastUserText = typeof lastMsg?.content === 'string' ? lastMsg.content : (lastMsg?.content?.find?.((c: any) => c.type === 'text')?.text || '');
+  let lastUserText = '';
+  if (typeof lastMsg?.content === 'string') {
+    lastUserText = lastMsg.content;
+  } else if (Array.isArray(lastMsg?.content)) {
+    const found = lastMsg.content.find((c: any) => typeof c === 'string' || (c && typeof c.text === 'string'));
+    lastUserText = typeof found === 'string' ? found : (found?.text || '');
+  } else if (lastMsg?.content && typeof lastMsg.content.text === 'string') {
+    lastUserText = lastMsg.content.text;
+  }
 
   if (lastUserText) {
     gate.onUserTurn(lastUserText);

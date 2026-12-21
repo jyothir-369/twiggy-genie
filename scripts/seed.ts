@@ -152,7 +152,7 @@ export async function runSeed() {
     });
   }
 
-  for (const d of rawDishes) {
+  const dishValues = rawDishes.map((d: any) => {
     const sanitizedName = sanitizeUntrusted(d.name || 'Dish');
     const sanitizedDesc = sanitizeUntrusted(d.description || '');
     const scanText = `${d.name} ${d.description || ''}`.toLowerCase();
@@ -171,7 +171,7 @@ export async function runSeed() {
     const spiceLevel = d.spice_level ? Math.min(3, Math.max(0, Math.floor((d.spice_level - 1) * 3 / 4))) : 0;
     const normalizedAllergens = normalizeAllergens(d.allergens || []);
 
-    await db.insert(dishes).values({
+    return {
       id: d.id,
       restaurantId: d.restaurant_id,
       name: sanitizedName.sanitized || 'Dish',
@@ -187,22 +187,12 @@ export async function runSeed() {
       rating: d.rating || 4.2,
       isAvailable: true,
       injectionFlagged: sanitizedName.isSuspicious || sanitizedDesc.isSuspicious,
-    }).onConflictDoUpdate({
-      target: dishes.id,
-      set: {
-        restaurantId: d.restaurant_id,
-        name: sanitizedName.sanitized || 'Dish',
-        description: sanitizedDesc.sanitized,
-        scanText,
-        category: d.category || 'Main Course',
-        pricePaise: Math.round((d.price || 150) * 100),
-        dietRank,
-        spiceLevel,
-        allergens: normalizedAllergens,
-        prepMin: d.prep_minutes || 15,
-        rating: d.rating || 4.2,
-      },
-    });
+    };
+  });
+
+  for (let i = 0; i < dishValues.length; i += 500) {
+    const chunk = dishValues.slice(i, i + 500);
+    await db.insert(dishes).values(chunk).onConflictDoNothing();
   }
 
   const counts = {

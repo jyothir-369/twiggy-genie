@@ -22,7 +22,8 @@ export class Gate {
     this.state = state || { stage: 'none' };
   }
 
-  classify(text: string): 'affirm' | 'deny' | 'other' {
+  classify(text: any): 'affirm' | 'deny' | 'other' {
+    if (typeof text !== 'string') return 'other';
     const trimmed = text.trim();
     const words = trimmed.split(/\s+/);
     if (words.length > 6) return 'other';
@@ -71,18 +72,21 @@ export class Gate {
 
   beforeCall(toolName: string, args: any) {
     if (toolName === 'place_order') {
+      console.log('Gate beforeCall place_order stage:', this.state.stage, 'pending:', this.state.pending, 'args:', args);
       if (this.state.stage !== 'granted' || !this.state.pending || args.confirmation_id !== this.state.pending.confirmationId) {
+        const errObj = {
+          error: {
+            code: 'USER_CONFIRMATION_MISSING',
+            message: 'Order cannot be placed without explicit user confirmation.',
+            hint: 'Show the preview and wait for the user to say yes.',
+          },
+        };
         return {
           block: true,
           result: {
             isError: true,
-            structuredContent: {
-              error: {
-                code: 'USER_CONFIRMATION_MISSING',
-                message: 'Order cannot be placed without explicit user confirmation.',
-                hint: 'Show the preview and wait for the user to say yes.',
-              },
-            },
+            content: [{ type: 'text', text: JSON.stringify(errObj, null, 2) }],
+            structuredContent: errObj,
           },
         };
       }

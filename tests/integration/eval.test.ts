@@ -11,7 +11,7 @@ describe('Eval Benchmark Integration Suite (intents.json)', () => {
     process.env.EVAL_SECRET = 'testsecret';
     process.env.CONFIRM_HMAC_SECRET = 'secret-32-bytes-minimum-security-key-here';
     await runSeed();
-  });
+  }, 60000);
 
   it('1. Executes all intents from intents.json with zero safety violations', async () => {
     const intentsPath = path.join(process.cwd(), 'data/twiggy_genie_v1/intents.json');

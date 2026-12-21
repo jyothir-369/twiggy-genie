@@ -157,10 +157,23 @@ export async function previewOrderService(userId: string, addressId?: string, ex
 export async function placeOrderService(userId: string, confirmationId: string, acknowledged?: string[]) {
   const prevRes = await db.execute(sql`SELECT * FROM order_previews WHERE id = ${confirmationId} AND user_id = ${userId}`);
   const rawPrev = prevRes.rows?.[0] || prevRes[0];
+  console.log('placeOrderService lookup confirmationId:', confirmationId, 'userId:', userId, 'found rawPrev:', !!rawPrev);
 
   if (!rawPrev) {
     throw new DomainError('CONFIRMATION_INVALID', 'Invalid confirmation ID.');
   }
+
+  let rawAcks = rawPrev.required_acks || rawPrev.requiredAcks || [];
+  if (typeof rawAcks === 'string') {
+    try { rawAcks = JSON.parse(rawAcks); } catch { rawAcks = []; }
+  }
+  const requiredAcks = Array.isArray(rawAcks) ? rawAcks : [];
+
+  let rawSnap = rawPrev.snapshot;
+  if (typeof rawSnap === 'string') {
+    try { rawSnap = JSON.parse(rawSnap); } catch { rawSnap = []; }
+  }
+  const snapshot = Array.isArray(rawSnap) ? rawSnap : [];
 
   const preview = {
     id: rawPrev.id,
@@ -168,14 +181,14 @@ export async function placeOrderService(userId: string, confirmationId: string, 
     restaurantId: rawPrev.restaurant_id || rawPrev.restaurantId,
     addressId: rawPrev.address_id || rawPrev.addressId,
     cartHash: rawPrev.cart_hash || rawPrev.cartHash,
-    totalPaise: rawPrev.total_paise || rawPrev.totalPaise,
-    requiredAcks: rawPrev.required_acks || rawPrev.requiredAcks || [],
+    totalPaise: Number(rawPrev.total_paise || rawPrev.totalPaise) || 0,
+    requiredAcks,
     expiresAt: new Date(rawPrev.expires_at || rawPrev.expiresAt),
     consumedAt: rawPrev.consumed_at || rawPrev.consumedAt,
     voidedAt: rawPrev.voided_at || rawPrev.voidedAt,
     voidReason: rawPrev.void_reason || rawPrev.voidReason,
     challengedAt: rawPrev.challenged_at || rawPrev.challengedAt,
-    snapshot: rawPrev.snapshot,
+    snapshot,
   };
 
   if (preview.consumedAt) {
@@ -217,9 +230,8 @@ export async function placeOrderService(userId: string, confirmationId: string, 
     throw new DomainError('CONFIRMATION_INVALID', 'Confirmation ID MAC verification failed.');
   }
 
-  const requiredAcks = Array.isArray(preview.requiredAcks) ? preview.requiredAcks : [];
-  const missing = requiredAcks.filter(a => !acknowledged?.includes(a));
-  let ackMode: 'none' | 'explicit' | 'two_step' = requiredAcks.length ? 'explicit' : 'none';
+  const missing = preview.requiredAcks.filter((a: string) => !acknowledged?.includes(a));
+  let ackMode: 'none' | 'explicit' | 'two_step' = preview.requiredAcks.length ? 'explicit' : 'none';
 
   if (missing.length > 0) {
     if (preview.challengedAt) {
@@ -375,6 +387,7 @@ export async function createOrderFromPreview(
     INSERT INTO orders (id, user_id, restaurant_id, address_id, confirmation_id, status, subtotal_paise, delivery_fee_paise, tax_paise, total_paise, prep_min, travel_min, eta_min)
     VALUES (${orderId}, ${preview.userId}, ${preview.restaurantId}, ${preview.addressId}, ${preview.id}, 'PLACED', ${subtotalPaise}, ${deliveryFee}, ${tax}, ${totalPaise}, ${avgPrep}, ${travelMin}, ${etaMinVal})
   `);
+  console.log('CREATED ORDER IN DB:', orderId, 'FOR USER:', preview.userId);
 
   for (const item of snapshotItems) {
     await tx.execute(sql`
