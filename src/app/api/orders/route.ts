@@ -1,6 +1,20 @@
 import { NextResponse } from 'next/server';
 import { resolveUserFromRequest } from '@/auth/resolve';
 import { placeOrderService } from '@/domain/orders';
+import { db } from '@/db/client';
+import { orders } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+
+export async function GET(req: Request) {
+  try {
+    const user = await resolveUserFromRequest(req);
+    const userOrders = await db.select().from(orders).where(eq(orders.userId, user.id));
+    return NextResponse.json({ orders: userOrders });
+  } catch (err: any) {
+    const status = err.code === 'UNAUTHENTICATED' ? 401 : 400;
+    return NextResponse.json({ error: { code: err.code || 'VALIDATION', message: err.message } }, { status });
+  }
+}
 
 export async function POST(req: Request) {
   try {

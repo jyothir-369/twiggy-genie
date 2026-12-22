@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 export function AuthGate({ onAuthSuccess }: { onAuthSuccess: () => void }) {
   const [tab, setTab] = useState<'demo' | 'login' | 'signup'>('demo');
   const [email, setEmail] = useState('demo@twiggy.com');
-  const [password, setPassword] = useState('password123');
+  const [password, setPassword] = useState('demo1234');
   const [name, setName] = useState('Demo User');
   const [city, setCity] = useState('Bangalore');
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +17,7 @@ export function AuthGate({ onAuthSuccess }: { onAuthSuccess: () => void }) {
       const loginRes = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: 'demo@twiggy.com', password: 'password123' }),
+        body: JSON.stringify({ email: 'demo@twiggy.com', password: 'demo1234' }),
       });
       if (loginRes.ok) {
         onAuthSuccess();
@@ -29,11 +29,11 @@ export function AuthGate({ onAuthSuccess }: { onAuthSuccess: () => void }) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           email: 'demo@twiggy.com',
-          password: 'password123',
+          password: 'demo1234',
           name: 'Demo User',
           city: 'Bangalore',
           diet: 'veg',
-          allergens: [],
+          allergens: ['peanut'],
           budget: 500,
         }),
       });

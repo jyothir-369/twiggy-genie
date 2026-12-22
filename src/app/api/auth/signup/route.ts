@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { users, apiTokens, addresses } from '@/db/schema';
-import { hashPassword, verifyPassword } from '@/auth/password';
+import { users, apiTokens, addresses, cityAnchors } from '@/db/schema';
+import { hashPassword } from '@/auth/password';
 import { createSessionJwt } from '@/auth/session';
 import { generateApiToken } from '@/auth/tokens';
 import { eq } from 'drizzle-orm';
@@ -38,14 +38,19 @@ export async function POST(req: Request) {
       })
       .returning();
 
+    // Look up chosen city in city_anchors, falling back to Bangalore if not found
+    const [anchor] = await db.select().from(cityAnchors).where(eq(cityAnchors.city, city));
+    const defaultLat = anchor ? anchor.lat : 12.9716;
+    const defaultLng = anchor ? anchor.lng : 77.5946;
+
     // Create default address
     await db.insert(addresses).values({
       userId: user.id,
       label: 'Home',
       line1: 'Main Street',
       city,
-      lat: 12.9716,
-      lng: 77.5946,
+      lat: defaultLat,
+      lng: defaultLng,
       isDefault: true,
     });
 

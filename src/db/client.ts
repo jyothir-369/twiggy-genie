@@ -178,4 +178,10 @@ if (useMem) {
   }
 }
 
+if (process.env.USE_PG_MEM === 'true' && process.env.NODE_ENV !== 'test') {
+  import('../../scripts/seed').then(({ runSeed }) => {
+    runSeed().catch(err => console.error('Auto-seed on startup failed:', err));
+  }).catch(err => console.error('Failed to load seed script for startup auto-seed:', err));
+}
+
 export { db, pool };

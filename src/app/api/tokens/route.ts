@@ -5,6 +5,17 @@ import { db } from '@/db/client';
 import { apiTokens } from '@/db/schema';
 import { eq, and } from 'drizzle-orm';
 
+export async function GET(req: Request) {
+  try {
+    const user = await resolveUserFromRequest(req);
+    const tokens = await db.select().from(apiTokens).where(eq(apiTokens.userId, user.id));
+    return NextResponse.json({ tokens });
+  } catch (err: any) {
+    const status = err.code === 'UNAUTHENTICATED' ? 401 : 400;
+    return NextResponse.json({ error: { code: err.code || 'VALIDATION', message: err.message } }, { status });
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const user = await resolveUserFromRequest(req);

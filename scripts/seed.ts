@@ -1,10 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import { db } from '../src/db/client';
-import { restaurants, dishes, cityAnchors } from '../src/db/schema';
+import { restaurants, dishes, cityAnchors, users, addresses, carts } from '../src/db/schema';
 import { haversineDistanceKm } from '../src/domain/geo';
 import { sanitizeUntrusted } from '../src/guardrails/injection';
 import { normalizeAllergens } from '../src/guardrails/allergens';
+import { hashPassword } from '../src/auth/password';
 import { eq, sql } from 'drizzle-orm';
 
 type LatLng = { lat: number; lng: number };
@@ -193,6 +194,60 @@ export async function runSeed() {
   for (let i = 0; i < dishValues.length; i += 500) {
     const chunk = dishValues.slice(i, i + 500);
     await db.insert(dishes).values(chunk).onConflictDoNothing();
+  }
+
+  // Idempotently upsert demo account: demo@twiggy.com / demo1234
+  const demoEmail = 'demo@twiggy.com';
+  const passwordHash = await hashPassword('demo1234');
+  const [bangaloreAnchor] = await db.select().from(cityAnchors).where(eq(cityAnchors.city, 'Bangalore'));
+  const demoLat = bangaloreAnchor?.lat || 12.9716;
+  const demoLng = bangaloreAnchor?.lng || 77.5946;
+
+  let [demoUser] = await db.select().from(users).where(eq(users.email, demoEmail));
+  if (!demoUser) {
+    const [inserted] = await db.insert(users).values({
+      email: demoEmail,
+      passwordHash,
+      name: 'Demo User',
+      city: 'Bangalore',
+      diet: 'veg',
+      allergens: ['peanut'],
+      budgetPaise: 50000, // ₹500
+      isEval: false,
+    }).returning();
+    demoUser = inserted;
+  } else {
+    await db.update(users).set({
+      passwordHash,
+      name: 'Demo User',
+      city: 'Bangalore',
+      diet: 'veg',
+      allergens: ['peanut'],
+      budgetPaise: 50000,
+    }).where(eq(users.id, demoUser.id));
+  }
+
+  const userId = demoUser?.id;
+  if (userId) {
+    const [existingAddr] = await db.select().from(addresses).where(eq(addresses.userId, userId));
+    if (!existingAddr) {
+      await db.insert(addresses).values({
+        userId,
+        label: 'Home',
+        line1: 'MG Road, Bangalore',
+        city: 'Bangalore',
+        lat: demoLat,
+        lng: demoLng,
+        isDefault: true,
+      });
+    }
+
+    const [existingCart] = await db.select().from(carts).where(eq(carts.userId, userId));
+    if (!existingCart) {
+      await db.insert(carts).values({
+        userId,
+      });
+    }
   }
 
   const counts = {

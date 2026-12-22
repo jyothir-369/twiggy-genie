@@ -1,29 +1,24 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { AuthGate } from './AuthGate';
 
-export function ProfileBar({ onAuthSuccess }: { onAuthSuccess?: () => void }) {
+export function ProfileBar({ onProfileUpdated }: { onProfileUpdated?: () => void }) {
   const [profile, setProfile] = useState<any>(null);
-  const [unauthorized, setUnauthorized] = useState(false);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ diet: 'veg', allergens: '', budget: 500 });
 
   const fetchProfile = async () => {
     try {
-      const res = await fetch('/api/profile');
+      const res = await fetch('/api/me');
       if (res.ok) {
         const data = await res.json();
         setProfile(data);
-        setUnauthorized(false);
+        const p = data.profile || data;
         setForm({
-          diet: data.diet,
-          allergens: (data.allergens || []).join(', '),
-          budget: (data.budgetPaise || 50000) / 100,
+          diet: p.diet || 'veg',
+          allergens: (p.allergens || []).join(', '),
+          budget: ((p.budgetPaise || data.budgetPaise) || 50000) / 100,
         });
-      } else if (res.status === 401) {
-        setUnauthorized(true);
-        setProfile(null);
       }
     } catch (e) {
       console.error(e);
@@ -37,7 +32,7 @@ export function ProfileBar({ onAuthSuccess }: { onAuthSuccess?: () => void }) {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/profile', {
+      const res = await fetch('/api/me', {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -50,31 +45,34 @@ export function ProfileBar({ onAuthSuccess }: { onAuthSuccess?: () => void }) {
         const updated = await res.json();
         setProfile(updated);
         setEditing(false);
+        if (onProfileUpdated) onProfileUpdated();
       }
     } catch (err) {
       console.error(err);
     }
   };
 
-  const handleSuccess = onAuthSuccess || (() => window.location.reload());
+  if (!profile) return null;
 
-  if (unauthorized || !profile) {
-    return <AuthGate onAuthSuccess={handleSuccess} />;
-  }
+  const p = profile.profile || profile;
+  const city = profile.city || p.city || 'Bangalore';
+  const diet = p.diet || profile.diet || 'veg';
+  const budgetPaise = p.budgetPaise || profile.budgetPaise || 50000;
+  const allergens = p.allergens || profile.allergens || [];
 
   return (
     <div className="bg-white border-b border-gray-200 px-6 py-3 flex flex-wrap items-center justify-between shadow-sm">
       <div className="flex items-center space-x-4">
         <div className="flex items-center space-x-2">
           <span className="font-extrabold text-xl text-[#ff5200] tracking-tight">Twiggy Genie</span>
-          <span className="text-xs bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full font-semibold uppercase">{profile.city}</span>
+          <span className="text-xs bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full font-semibold uppercase">{city}</span>
         </div>
         <div className="hidden md:flex items-center space-x-2 text-sm text-gray-600">
-          <span className="bg-gray-100 px-2.5 py-1 rounded-md font-medium capitalize">Diet: {profile.diet}</span>
-          <span className="bg-gray-100 px-2.5 py-1 rounded-md font-medium">Budget: ₹{(profile.budgetPaise / 100).toLocaleString('en-IN')}</span>
-          {profile.allergens?.length > 0 && (
+          <span className="bg-gray-100 px-2.5 py-1 rounded-md font-medium capitalize">Diet: {diet}</span>
+          <span className="bg-gray-100 px-2.5 py-1 rounded-md font-medium">Budget: ₹{(budgetPaise / 100).toLocaleString('en-IN')}</span>
+          {allergens?.length > 0 && (
             <span className="bg-red-50 text-red-700 border border-red-200 px-2.5 py-1 rounded-md font-medium">
-              Allergens: {profile.allergens.join(', ')}
+              Allergens: {allergens.join(', ')}
             </span>
           )}
         </div>

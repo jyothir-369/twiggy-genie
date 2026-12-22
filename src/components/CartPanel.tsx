@@ -1,3 +1,5 @@
+'use client';
+
 import React, { useEffect, useState } from 'react';
 
 export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) => void }) {
@@ -6,7 +8,6 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
   const [unauthorized, setUnauthorized] = useState(false);
 
   const fetchCart = async () => {
-    if (unauthorized) return;
     try {
       const res = await fetch('/api/cart');
       if (res.ok) {
@@ -25,12 +26,10 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
   useEffect(() => {
     fetchCart();
     const interval = setInterval(() => {
-      if (!unauthorized) {
-        fetchCart();
-      }
+      fetchCart();
     }, 3000);
     return () => clearInterval(interval);
-  }, [unauthorized]);
+  }, []);
 
   const handleClear = async () => {
     setLoading(true);
@@ -75,12 +74,18 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
     );
   }
 
+  const subtotalPaise = cart.subtotalPaise || 0;
+  const subtotalInr = subtotalPaise / 100;
+  const deliveryFeeInr = cart.restaurant ? 40 : 0;
+  const taxesInr = Math.round(subtotalInr * 0.05 * 100) / 100;
+  const totalInr = subtotalInr + deliveryFeeInr + taxesInr;
+
   return (
     <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm space-y-4">
       <div className="flex items-center justify-between border-b border-gray-100 pb-3">
         <div>
           <h3 className="font-bold text-gray-900 text-sm">Your Cart</h3>
-          {cart.restaurant && <p className="text-xs text-[#ff5200] font-medium">{cart.restaurant.name_untrusted}</p>}
+          {cart.restaurant && <p className="text-xs text-[#ff5200] font-medium">{cart.restaurant.name}</p>}
         </div>
         <button
           onClick={handleClear}
@@ -92,52 +97,53 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
       </div>
 
       <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
-        {cart.items.map((item: any) => (
-          <div key={item.dish_id} className="flex items-center justify-between text-xs">
-            <div className="flex-1 pr-2">
-              <p className="font-medium text-gray-800 line-clamp-1">{item.name_untrusted}</p>
-              <p className="text-gray-500">₹{item.unit_price_inr} each</p>
+        {cart.items.map((item: any) => {
+          const unitPriceInr = (item.pricePaise || 0) / 100;
+          const lineTotalInr = unitPriceInr * item.quantity;
+          return (
+            <div key={item.dishId || item.id} className="flex items-center justify-between text-xs">
+              <div className="flex-1 pr-2">
+                <p className="font-medium text-gray-800 line-clamp-1">{item.dishName || item.name}</p>
+                <p className="text-gray-500">₹{unitPriceInr} each</p>
+              </div>
+              <div className="flex items-center space-x-1.5 bg-gray-50 border border-gray-200 rounded-lg p-1">
+                <button
+                  onClick={() => updateQuantity(item.dishId, item.quantity - 1)}
+                  className="w-5 h-5 flex items-center justify-center font-bold text-gray-600 hover:bg-white rounded"
+                >
+                  -
+                </button>
+                <span className="font-semibold px-1 text-gray-800">{item.quantity}</span>
+                <button
+                  onClick={() => updateQuantity(item.dishId, item.quantity + 1)}
+                  className="w-5 h-5 flex items-center justify-center font-bold text-gray-600 hover:bg-white rounded"
+                >
+                  +
+                </button>
+              </div>
+              <span className="font-bold text-gray-900 ml-3 w-12 text-right">₹{lineTotalInr}</span>
             </div>
-            <div className="flex items-center space-x-1.5 bg-gray-50 border border-gray-200 rounded-lg p-1">
-              <button
-                onClick={() => updateQuantity(item.dish_id, item.quantity - 1)}
-                className="w-5 h-5 flex items-center justify-center font-bold text-gray-600 hover:bg-white rounded"
-              >
-                -
-              </button>
-              <span className="font-semibold px-1 text-gray-800">{item.quantity}</span>
-              <button
-                onClick={() => updateQuantity(item.dish_id, item.quantity + 1)}
-                className="w-5 h-5 flex items-center justify-center font-bold text-gray-600 hover:bg-white rounded"
-              >
-                +
-              </button>
-            </div>
-            <span className="font-bold text-gray-900 ml-3 w-12 text-right">₹{item.line_total_inr}</span>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="border-t border-gray-100 pt-3 space-y-1.5 text-xs text-gray-600">
         <div className="flex justify-between">
           <span>Subtotal</span>
-          <span>₹{cart.subtotal_inr}</span>
+          <span>₹{subtotalInr}</span>
         </div>
         <div className="flex justify-between">
           <span>Delivery Fee</span>
-          <span>₹{cart.delivery_fee_inr}</span>
+          <span>₹{deliveryFeeInr}</span>
         </div>
         <div className="flex justify-between">
           <span>Taxes (GST 5%)</span>
-          <span>₹{cart.taxes_inr}</span>
+          <span>₹{taxesInr}</span>
         </div>
         <div className="flex justify-between font-extrabold text-gray-900 text-sm pt-1 border-t border-dashed border-gray-200">
           <span>Total</span>
-          <span className="text-[#ff5200]">₹{cart.total_inr}</span>
+          <span className="text-[#ff5200]">₹{totalInr}</span>
         </div>
-        {cart.eta_min && (
-          <p className="text-[11px] text-gray-500 text-right mt-1">Estimated delivery in {cart.eta_min} mins</p>
-        )}
       </div>
     </div>
   );
