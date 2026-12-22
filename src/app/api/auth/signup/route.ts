@@ -6,6 +6,7 @@ import { createSessionJwt } from '@/auth/session';
 import { generateApiToken } from '@/auth/tokens';
 import { eq } from 'drizzle-orm';
 import { toPaise } from '@/lib/money';
+import crypto from 'crypto';
 
 export async function POST(req: Request) {
   try {
@@ -23,10 +24,12 @@ export async function POST(req: Request) {
 
     const passwordHash = await hashPassword(password);
     const budgetPaise = budget ? toPaise(Number(budget)) : 50000;
+    const userId = crypto.randomUUID();
 
     const [user] = await db
       .insert(users)
       .values({
+        id: userId,
         email,
         passwordHash,
         name: name || 'User',
@@ -45,6 +48,7 @@ export async function POST(req: Request) {
 
     // Create default address
     await db.insert(addresses).values({
+      id: crypto.randomUUID(),
       userId: user.id,
       label: 'Home',
       line1: 'Main Street',
@@ -57,6 +61,7 @@ export async function POST(req: Request) {
     const sessionJwt = await createSessionJwt(user.id);
     const { rawToken, tokenHash } = generateApiToken();
     await db.insert(apiTokens).values({
+      id: crypto.randomUUID(),
       userId: user.id,
       tokenHash,
       kind: 'mcp',

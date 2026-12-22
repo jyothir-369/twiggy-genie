@@ -15,8 +15,10 @@ let pool: any;
 
 const useMem = process.env.USE_PG_MEM === 'true' || process.env.NODE_ENV === 'test';
 
+let globalPgMem = (globalThis as any).__twiggyPgMemDb;
+
 if (useMem) {
-  try {
+  if (!globalPgMem) {
     let mem = (globalThis as any).__pgMem__;
     if (!mem) {
       mem = newDb();
@@ -161,10 +163,21 @@ if (useMem) {
     };
 
     db = drizzleNode(pool, { schema, casing: 'snake_case' });
-  } catch (e) {
-    console.error('Failed to init pg-mem, falling back to PgPool', e);
-    pool = new PgPool({ connectionString: env.DATABASE_URL });
-    db = drizzleNode(pool, { schema, casing: 'snake_case' });
+
+    let seedPromise: Promise<void> | undefined = undefined;
+    if (process.env.USE_PG_MEM === 'true' && process.env.NODE_ENV !== 'test') {
+      seedPromise = import('../../scripts/seed').then(({ runSeed }) => {
+        return runSeed();
+      }).catch(err => {
+        console.error('Auto-seed on startup failed:', err);
+      });
+    }
+
+    globalPgMem = { pool, db, seedPromise };
+    (globalThis as any).__twiggyPgMemDb = globalPgMem;
+  } else {
+    pool = globalPgMem.pool;
+    db = globalPgMem.db;
   }
 } else {
   const isLocal = env.DATABASE_URL.includes('localhost') || env.DATABASE_URL.includes('127.0.0.1') || env.DATABASE_URL.includes('postgres://postgres');
@@ -176,12 +189,6 @@ if (useMem) {
     pool = new NeonPool({ connectionString: env.DATABASE_URL });
     db = drizzleNeon(pool, { schema });
   }
-}
-
-if (process.env.USE_PG_MEM === 'true' && process.env.NODE_ENV !== 'test') {
-  import('../../scripts/seed').then(({ runSeed }) => {
-    runSeed().catch(err => console.error('Auto-seed on startup failed:', err));
-  }).catch(err => console.error('Failed to load seed script for startup auto-seed:', err));
 }
 
 export { db, pool };

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { db } from '../src/db/client';
 import { restaurants, dishes, cityAnchors, users, addresses, carts } from '../src/db/schema';
 import { haversineDistanceKm } from '../src/domain/geo';
@@ -205,7 +206,9 @@ export async function runSeed() {
 
   let [demoUser] = await db.select().from(users).where(eq(users.email, demoEmail));
   if (!demoUser) {
+    const userId = crypto.randomUUID();
     const [inserted] = await db.insert(users).values({
+      id: userId,
       email: demoEmail,
       passwordHash,
       name: 'Demo User',
@@ -232,6 +235,7 @@ export async function runSeed() {
     const [existingAddr] = await db.select().from(addresses).where(eq(addresses.userId, userId));
     if (!existingAddr) {
       await db.insert(addresses).values({
+        id: crypto.randomUUID(),
         userId,
         label: 'Home',
         line1: 'MG Road, Bangalore',
@@ -245,6 +249,7 @@ export async function runSeed() {
     const [existingCart] = await db.select().from(carts).where(eq(carts.userId, userId));
     if (!existingCart) {
       await db.insert(carts).values({
+        id: crypto.randomUUID(),
         userId,
       });
     }
