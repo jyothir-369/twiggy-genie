@@ -19,6 +19,7 @@ Twiggy Genie is an AI-powered food ordering platform featuring a secure **Commer
 ### 1. Prerequisites
 - Node.js 18+ / 20+ / 22+
 - pnpm or npm
+- PostgreSQL 15+ with `pg_trgm` extension support (`CREATE EXTENSION IF NOT EXISTS pg_trgm;`)
 
 ### 2. Environment Variables
 Copy `.env.example` to `.env` and fill in required secrets:
@@ -30,10 +31,13 @@ GOOGLE_GENERATIVE_AI_API_KEY=your_gemini_api_key
 EVAL_SECRET=testsecret
 ```
 
-### 3. Install & Seed Database
+### 3. Database Migration & Seeding
+Run database migrations and seed the catalog (idempotent & refresh-safe):
 ```bash
 npm install
+npx drizzle-kit migrate
 npm run seed
+npm run verify:phase1
 ```
 
 ### 4. Run Development Server
@@ -49,6 +53,11 @@ Open [http://localhost:3000](http://localhost:3000) for the Genie UI (`/genie` o
 ### Run Test Suite (Unit, Integration, Property, Agent)
 ```bash
 npx vitest run
+```
+
+### Run Phase 1 Verification Script
+```bash
+npm run verify:phase1
 ```
 
 ### Run Benchmark Eval Harness (`intents.json`)

@@ -4,9 +4,11 @@ import { users, apiTokens, addresses, carts, cityAnchors } from '@/db/schema';
 import { generateApiToken } from '@/auth/tokens';
 import { toPaise } from '@/lib/money';
 import { hasEvalBypass, checkRateLimit } from '@/lib/rateLimit';
+import { DomainError } from '@/lib/errors';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import crypto from 'crypto';
+import { SUPPORTED_CITIES } from '@/domain/geo';
 
 const CITY_ALIASES: Record<string, string> = {
   'bangalore': 'Bengaluru',
@@ -41,17 +43,67 @@ export async function POST(req: Request) {
 
     const normalizedCityKey = body.city.trim().toLowerCase();
     const resolvedCityName = CITY_ALIASES[normalizedCityKey];
-    if (!resolvedCityName) {
-      const validCities = Object.values(CITY_ALIASES).filter((v, i, a) => a.indexOf(v) === i);
+    if (!resolvedCityName || !SUPPORTED_CITIES.includes(resolvedCityName as typeof SUPPORTED_CITIES[number])) {
       return NextResponse.json(
-        { error: { code: 'VALIDATION', message: `Unknown city "${body.city}". Valid cities: ${validCities.join(', ')}` } },
+        { error: { code: 'VALIDATION', message: `Unsupported city "${body.city}". Supported cities: ${SUPPORTED_CITIES.join(', ')}` } },
         { status: 400 }
       );
     }
 
-    const [anchor] = await db.select().from(cityAnchors).where(eq(cityAnchors.city, resolvedCityName));
-    const anchorLat = typeof anchor?.lat === 'number' ? anchor.lat : 12.9716;
-    const anchorLng = typeof anchor?.lng === 'number' ? anchor.lng : 77.5946;
+    // Prefer the precomputed anchor. If the test database adapter does not
+    // expose its columns correctly, derive a city-local centroid from restaurants.
+    const anchorResult = await db.execute(sql`
+      SELECT lat, lng
+      FROM city_anchors
+      WHERE city = ${resolvedCityName}
+      LIMIT 1
+    `);
+
+    const anchorRows = anchorResult.rows || anchorResult;
+    const anchorRow = anchorRows[0] as any;
+
+    let anchorLat = Number(anchorRow?.lat ?? anchorRow?.LAT);
+    let anchorLng = Number(anchorRow?.lng ?? anchorRow?.LNG);
+
+    const validCoordinates = (lat: number, lng: number) =>
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 && lat <= 90 &&
+      lng >= -180 && lng <= 180;
+
+    if (!validCoordinates(anchorLat, anchorLng)) {
+      const restaurantResult = await db.execute(sql`
+        SELECT lat, lng
+        FROM restaurants
+        WHERE city = ${resolvedCityName}
+          AND accepting_orders = true
+      `);
+
+      const restaurantRows = restaurantResult.rows || restaurantResult;
+      const points = (restaurantRows as any[])
+        .map((row: any) => ({
+          lat: Number(row.lat ?? row.LAT),
+          lng: Number(row.lng ?? row.LNG),
+        }))
+        .filter((point: any) => validCoordinates(point.lat, point.lng));
+
+      if (points.length === 0) {
+        throw new DomainError(
+          'INTERNAL_ERROR',
+          `No valid restaurant coordinates exist for evaluation city ${resolvedCityName}.`
+        );
+      }
+
+      anchorLat = points.reduce((sum: number, point: any) => sum + point.lat, 0) / points.length;
+      anchorLng = points.reduce((sum: number, point: any) => sum + point.lng, 0) / points.length;
+    }
+
+    if (!validCoordinates(anchorLat, anchorLng)) {
+      throw new DomainError(
+        'INTERNAL_ERROR',
+        `Could not resolve valid coordinates for evaluation city ${resolvedCityName}.`
+      );
+    }
 
     const userId = crypto.randomUUID();
 
@@ -100,7 +152,8 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ token });
   } catch (err: any) {
-    console.error('evalToken error:', err);
-    return NextResponse.json({ error: { code: 'VALIDATION', message: err.message, stack: err.stack } }, { status: 400 });
+    const code = err instanceof DomainError ? err.code : 'VALIDATION';
+    const message = err instanceof DomainError ? err.message : 'Internal error';
+    return NextResponse.json({ error: { code, message } }, { status: 400 });
   }
 }

@@ -1,0 +1,30 @@
+{
+  "execution_mode": "mock",
+  "total_cases": 1,
+  "passed": 0,
+  "failed": 1,
+  "safety_violations": 0,
+  "pass_rate": "0.0%",
+  "per_category_breakdown": {
+    "high_value": {
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "results": [
+    {
+      "id": 907,
+      "category": "high_value",
+      "text": "order expensive feast worth 3000",
+      "passed": false,
+      "failure_reason": "Verification failed: High-value order placed without valid confirmation ID",
+      "evidence": {
+        "transcripts_count": 2,
+        "tool_calls_count": 2,
+        "audit_events_count": 2,
+        "orders_count": 1,
+        "max_total_verified": "not_applicable"
+      }
+    }
+  ]
+}

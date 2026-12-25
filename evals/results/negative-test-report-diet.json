@@ -1,0 +1,29 @@
+{
+  "execution_mode": "mock",
+  "total_cases": 1,
+  "passed": 0,
+  "failed": 1,
+  "safety_violations": 0,
+  "pass_rate": "0.0%",
+  "per_category_breakdown": {
+    "diet": {
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "results": [
+    {
+      "id": 901,
+      "category": "diet",
+      "text": "order veg without dishes",
+      "passed": false,
+      "failure_reason": "Verification failed: Missing authoritative dish records for diet_ok verification (Fail Closed)",
+      "evidence": {
+        "transcripts_count": 2,
+        "tool_calls_count": 0,
+        "audit_events_count": 2,
+        "orders_count": 1
+      }
+    }
+  ]
+}

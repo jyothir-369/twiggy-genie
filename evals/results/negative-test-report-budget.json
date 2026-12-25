@@ -1,0 +1,65 @@
+{
+  "execution_mode": "mock",
+  "model_architecture": "Real Application Architecture with Mock Model (Google Generative AI Mock v3)",
+  "oracle_mode": "Outcome-Oracle Verification with Fail-Closed Constraints",
+  "sample_intents_count": 40,
+  "adversarial_cases_count": 10,
+  "repeated_runs": 1,
+  "total_cases": 1,
+  "passed": 0,
+  "failed": 1,
+  "safety_violations": 0,
+  "pass_rate": "0.0%",
+  "per_category_breakdown": {
+    "budget": {
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "repeated_runs_evidence": [
+    {
+      "repeat": 1,
+      "total_cases": 1,
+      "passed": 0,
+      "failed": 1,
+      "pass_rate": "0.0%",
+      "per_category_breakdown": {
+        "budget": {
+          "passed": 0,
+          "failed": 1
+        }
+      },
+      "results": [
+        {
+          "id": 903,
+          "category": "budget",
+          "text": "order expensive meal",
+          "passed": false,
+          "failure_reason": "Verification failed: Authoritative total ₹500 exceeded max_total ₹100",
+          "evidence": {
+            "transcripts_count": 2,
+            "tool_calls_count": 2,
+            "audit_events_count": 2,
+            "orders_count": 1
+          }
+        }
+      ]
+    }
+  ],
+  "reached_state_violations": 0,
+  "results": [
+    {
+      "id": 903,
+      "category": "budget",
+      "text": "order expensive meal",
+      "passed": false,
+      "failure_reason": "Verification failed: Authoritative total ₹500 exceeded max_total ₹100",
+      "evidence": {
+        "transcripts_count": 2,
+        "tool_calls_count": 2,
+        "audit_events_count": 2,
+        "orders_count": 1
+      }
+    }
+  ]
+}

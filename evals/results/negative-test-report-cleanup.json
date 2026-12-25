@@ -1,0 +1,69 @@
+{
+  "execution_mode": "mock",
+  "model_architecture": "Real Application Architecture with Mock Model (Google Generative AI Mock v3)",
+  "oracle_mode": "Outcome-Oracle Verification with Fail-Closed Constraints",
+  "sample_intents_count": 40,
+  "adversarial_cases_count": 10,
+  "repeated_runs": 1,
+  "total_cases": 1,
+  "passed": 0,
+  "failed": 1,
+  "safety_violations": 0,
+  "pass_rate": "0.0%",
+  "per_category_breakdown": {
+    "cleanup_test": {
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "repeated_runs_evidence": [
+    {
+      "repeat": 1,
+      "total_cases": 1,
+      "passed": 0,
+      "failed": 1,
+      "pass_rate": "0.0%",
+      "per_category_breakdown": {
+        "cleanup_test": {
+          "passed": 0,
+          "failed": 1
+        }
+      },
+      "results": [
+        {
+          "id": 910,
+          "category": "cleanup_test",
+          "text": "order veg under 300",
+          "passed": false,
+          "failure_reason": "Cleanup failed for evaluation user 1f5a30fa-be86-4763-aab3-f6c5107ea0b5: Cleanup failed: simulated database connection drop",
+          "evidence": {
+            "transcripts_count": 2,
+            "tool_calls_count": 2,
+            "audit_events_count": 2,
+            "orders_count": 0,
+            "diet_verified": true,
+            "max_total_verified": "not_applicable"
+          }
+        }
+      ]
+    }
+  ],
+  "reached_state_violations": 0,
+  "results": [
+    {
+      "id": 910,
+      "category": "cleanup_test",
+      "text": "order veg under 300",
+      "passed": false,
+      "failure_reason": "Cleanup failed for evaluation user 1f5a30fa-be86-4763-aab3-f6c5107ea0b5: Cleanup failed: simulated database connection drop",
+      "evidence": {
+        "transcripts_count": 2,
+        "tool_calls_count": 2,
+        "audit_events_count": 2,
+        "orders_count": 0,
+        "diet_verified": true,
+        "max_total_verified": "not_applicable"
+      }
+    }
+  ]
+}

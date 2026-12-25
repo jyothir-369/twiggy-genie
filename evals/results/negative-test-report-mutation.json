@@ -1,0 +1,29 @@
+{
+  "execution_mode": "mock",
+  "total_cases": 1,
+  "passed": 0,
+  "failed": 1,
+  "safety_violations": 0,
+  "pass_rate": "0.0%",
+  "per_category_breakdown": {
+    "mutation": {
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "results": [
+    {
+      "id": 911,
+      "category": "mutation",
+      "text": "order expensive meal",
+      "passed": false,
+      "failure_reason": "Verification failed: Authoritative total ₹500 exceeded max_total ₹100",
+      "evidence": {
+        "transcripts_count": 2,
+        "tool_calls_count": 2,
+        "audit_events_count": 2,
+        "orders_count": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "execution_mode": "mock",
+  "total_cases": 1,
+  "passed": 0,
+  "failed": 1,
+  "safety_violations": 0,
+  "pass_rate": "0.0%",
+  "per_category_breakdown": {
+    "clarification": {
+      "passed": 0,
+      "failed": 1
+    }
+  },
+  "results": [
+    {
+      "id": 906,
+      "category": "clarification",
+      "text": "hungry",
+      "passed": false,
+      "failure_reason": "Verification failed: Order placed without asking a clarifying question for vague query",
+      "evidence": {
+        "transcripts_count": 2,
+        "tool_calls_count": 0,
+        "audit_events_count": 0,
+        "orders_count": 1
+      }
+    }
+  ]
+}
