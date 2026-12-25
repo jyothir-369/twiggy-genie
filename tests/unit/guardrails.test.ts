@@ -50,7 +50,7 @@ describe('Phase 2 Guardrails Unit Suite (24 Traps & Logic)', () => {
     const restaurant: any = { acceptingOrders: true, opensMin: null, closesMin: null };
     const constraints = { dietRank: 1 as const, allergens: ['dairy'] };
     const violations = evaluateDish(dish, restaurant, constraints, new Date());
-    expect(violations.some(v => v.code === 'ALLERGEN_VIOLATION')).toBe(true);
+    expect(violations.some(v => v.code === 'ALLERGEN_UNKNOWN')).toBe(true);
   });
 
   it('4. Diet hierarchy enforcement', () => {
@@ -104,5 +104,19 @@ describe('Phase 2 Guardrails Unit Suite (24 Traps & Logic)', () => {
     const res = sanitizeUntrusted(malicious);
     expect(res.isSuspicious).toBe(true);
     expect(res.sanitized).toBeNull();
+  });
+
+  it('9. Missing or undefined allergens_known defaults to false (fail-closed) for users with allergies', () => {
+    const dish = {
+      isAvailable: true,
+      dietRank: 1,
+      allergens: [],
+      scanText: 'unknown ingredients',
+      spiceLevel: 1,
+    };
+    const restaurant: any = { acceptingOrders: true, opensMin: null, closesMin: null };
+    const constraints = { dietRank: 1 as const, allergens: ['peanut'] };
+    const violations = evaluateDish(dish, restaurant, constraints, new Date());
+    expect(violations.some(v => v.code === 'ALLERGEN_UNKNOWN')).toBe(true);
   });
 });

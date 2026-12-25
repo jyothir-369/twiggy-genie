@@ -16,10 +16,35 @@ export function buildMcpServer(user: any) {
     version: '1.0.0',
   });
 
+  const formatCartOut = (cart: any) => ({
+    restaurant: cart.restaurant ? {
+      id: cart.restaurant.id,
+      name_untrusted: sanitizeUntrusted(cart.restaurant.name).sanitized ?? '[Filtered]',
+      is_open: true,
+    } : null,
+    items: (cart.items || []).map((item: any) => ({
+      dish_id: item.dishId || item.dish_id,
+      name_untrusted: sanitizeUntrusted(item.dishName || item.name || '').sanitized ?? '[Filtered]',
+      quantity: item.quantity,
+      unit_price_inr: toInr(item.pricePaise || item.price_paise || 0),
+      line_total_inr: toInr((item.pricePaise || item.price_paise || 0) * item.quantity),
+    })),
+    subtotal_inr: toInr(cart.subtotalPaise || 0),
+    delivery_fee_inr: toInr(cart.deliveryFeePaise || 0),
+    taxes_inr: toInr(cart.taxPaise || 0),
+    total_inr: toInr(cart.totalPaise || 0),
+    eta_min: 30,
+    cart_hash: null,
+    warnings: [],
+  });
+
   const wrapHandler = (toolName: string, schema: any, handler: (args: any) => Promise<any>) => {
     return async (args: any, extra: any) => {
       const start = Date.now();
       try {
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args); } catch {}
+        }
         const parsed = schema.parse(args);
         const result = await handler(parsed);
         const latency = Date.now() - start;
@@ -32,12 +57,13 @@ export function buildMcpServer(user: any) {
           structuredContent: result,
         };
       } catch (err: any) {
-        console.error('MCP TOOL EXCEPTION CAUGHT:', err, err?.stack);
+        console.error("TOOL ERROR:", toolName, err?.message || err, err?.stack);
         const latency = Date.now() - start;
-        const code: ErrorCode = err instanceof DomainError ? err.code : 'VALIDATION';
-        const message = err.message || 'Internal error';
-        const hint = err instanceof DomainError ? err.hint : undefined;
-        await logToolAudit(user.id, 'mcp', toolName, args, err instanceof DomainError ? 'blocked' : 'error', code, latency);
+        const isDomain = err instanceof DomainError;
+        const code: ErrorCode = isDomain ? err.code : 'INTERNAL_ERROR';
+        const message = isDomain ? err.message : 'Internal error';
+        const hint = isDomain ? err.hint : undefined;
+        await logToolAudit(user.id, 'mcp', toolName, args, isDomain ? 'blocked' : 'error', code, latency);
 
         const errObj = { error: { code, message, hint } };
         return {
@@ -59,6 +85,7 @@ export function buildMcpServer(user: any) {
       title: 'Search Restaurants',
       description: 'Search restaurants in the user city by cuisine, rating, ETA, price, and diet/allergen safety constraints.',
       inputSchema: {
+        city: z.string().max(60).optional().describe('Explicitly requested city (e.g. Bengaluru, Mumbai, Delhi). Honors requested city for read-only discovery when specified.'),
         query: z.string().max(80).optional(),
         cuisine: z.string().optional(),
         veg_only: z.boolean().optional(),
@@ -90,6 +117,7 @@ export function buildMcpServer(user: any) {
       annotations: { readOnlyHint: true },
     },
     wrapHandler('search_restaurants', z.object({
+      city: z.string().max(60).optional(),
       query: z.string().max(80).optional(),
       cuisine: z.string().optional(),
       veg_only: z.boolean().optional(),
@@ -103,38 +131,40 @@ export function buildMcpServer(user: any) {
       extra_constraints: ExtraConstraints.optional(),
     }), async (args) => {
       const restaurantsList = await searchRestaurantsService({
-        city: user.city,
+        city: args.city || user?.city || 'Bengaluru',
         cuisine: args.cuisine,
         minRating: args.min_rating,
         openNow: args.open_now,
         userId: user.id,
         query: args.query,
         maxEta: args.max_eta_min,
+        vegOnly: args.veg_only,
+        maxDishPriceInr: args.max_dish_price_inr,
         extraConstraints: args.extra_constraints,
       });
 
       return {
         restaurants: restaurantsList.slice(0, args.limit).map((r: any) => ({
           id: r.id,
-          name_untrusted: sanitizeUntrusted(r.name).sanitized || r.name,
+          name_untrusted: sanitizeUntrusted(r.name).sanitized ?? '[Filtered]',
           cuisines: r.cuisines,
-          rating: r.rating,
+          rating: r.rating != null ? Number(r.rating) : 0,
           eta_min: r.etaMinutes,
           distance_km: r.distanceKm,
           is_open: r.isOpen,
           price_for_two_inr: r.priceForTwoPaise ? toInr(r.priceForTwoPaise) : null,
           matching_dishes: (r.matchingDishes || []).slice(0, 3).map((d: any) => ({
             id: d.id,
-            name_untrusted: sanitizeUntrusted(d.name).sanitized || d.name,
-            description_untrusted: sanitizeUntrusted(d.description).sanitized,
+            name_untrusted: sanitizeUntrusted(d.name).sanitized ?? '[Filtered]',
+            description_untrusted: sanitizeUntrusted(d.description).sanitized ?? null,
             price_inr: toInr(d.pricePaise),
             diet: d.dietRank === 0 ? 'jain' : d.dietRank === 1 ? 'veg' : d.dietRank === 2 ? 'eggetarian' : 'nonveg',
             jain_friendly: d.dietRank === 0,
             spice_level: d.spiceLevel,
             allergens: d.allergens || [],
             prep_time_min: d.prepMin,
-            rating: d.rating,
-            category: d.category,
+            rating: d.rating != null ? Number(d.rating) : null,
+            category: d.category || null,
           })),
         })),
         total: restaurantsList.length,
@@ -202,23 +232,29 @@ export function buildMcpServer(user: any) {
       return {
         restaurant: {
           id: menu.restaurant.id,
-          name_untrusted: sanitizeUntrusted(menu.restaurant.name).sanitized || menu.restaurant.name,
+          name_untrusted: sanitizeUntrusted(menu.restaurant.name).sanitized ?? '[Filtered]',
           is_open: menu.restaurant.isOpen,
           eta_min: 30,
         },
-        dishes: filteredDishes.map((d: any) => ({
-          id: d.id,
-          name_untrusted: sanitizeUntrusted(d.name).sanitized || d.name,
-          description_untrusted: sanitizeUntrusted(d.description).sanitized,
-          price_inr: toInr(d.pricePaise),
-          diet: d.dietRank === 0 ? 'jain' : d.dietRank === 1 ? 'veg' : d.dietRank === 2 ? 'eggetarian' : 'nonveg',
-          jain_friendly: d.dietRank === 0,
-          spice_level: d.spiceLevel,
-          allergens: d.allergens || [],
-          prep_time_min: d.prepMin,
-          rating: d.rating,
-          category: d.category,
-        })),
+        dishes: filteredDishes.map((d: any) => {
+          const price = d.pricePaise ?? d.price_paise ?? 0;
+          const diet = d.dietRank ?? d.diet_rank ?? 3;
+          const spice = d.spiceLevel ?? d.spice_level ?? 0;
+          const prep = d.prepMin ?? d.prep_min ?? 20;
+          return {
+            id: d.id,
+            name_untrusted: sanitizeUntrusted(d.name).sanitized ?? '[Filtered]',
+            description_untrusted: sanitizeUntrusted(d.description).sanitized ?? null,
+            price_inr: toInr(price),
+            diet: diet === 0 ? 'jain' : diet === 1 ? 'veg' : diet === 2 ? 'eggetarian' : 'nonveg',
+            jain_friendly: diet === 0,
+            spice_level: spice,
+            allergens: d.allergens || [],
+            prep_time_min: prep,
+            rating: d.rating != null ? Number(d.rating) : null,
+            category: d.category || null,
+          };
+        }),
         hidden_unsafe_count: menu.hidden_unsafe_count,
       };
     })
@@ -237,11 +273,8 @@ export function buildMcpServer(user: any) {
         replace_cart: z.boolean().optional(),
         extra_constraints: ExtraConstraints.optional(),
       },
-      outputSchema: z.object({
-        cart: CartOut,
-        change: z.string(),
-      }),
-      annotations: { openWorldHint: false },
+      outputSchema: CartOut,
+      annotations: { destructiveHint: false },
     },
     wrapHandler('add_to_cart', z.object({
       dish_id: z.string(),
@@ -250,36 +283,15 @@ export function buildMcpServer(user: any) {
       replace_cart: z.boolean().optional(),
       extra_constraints: ExtraConstraints.optional(),
     }), async (args) => {
-      const cartData = await addToCartService(user.id, args.dish_id, args.quantity, args.mode, args.replace_cart, args.extra_constraints);
-      const subtotalInr = toInr(cartData.subtotalPaise);
-      const deliveryFeeInr = cartData.restaurant ? 40 : 0;
-      const taxesInr = Math.round(subtotalInr * 0.05 * 100) / 100;
-      const totalInr = Math.round((subtotalInr + deliveryFeeInr + taxesInr) * 100) / 100;
-
-      return {
-        cart: {
-          restaurant: cartData.restaurant ? {
-            id: cartData.restaurant.id,
-            name_untrusted: sanitizeUntrusted(cartData.restaurant.name).sanitized || cartData.restaurant.name,
-            is_open: true,
-          } : null,
-          items: cartData.items.map((i: any) => ({
-            dish_id: i.dishId,
-            name_untrusted: sanitizeUntrusted(i.dishName).sanitized || i.dishName,
-            quantity: i.quantity,
-            unit_price_inr: toInr(i.pricePaise),
-            line_total_inr: toInr(i.pricePaise * i.quantity),
-          })),
-          subtotal_inr: subtotalInr,
-          delivery_fee_inr: deliveryFeeInr,
-          taxes_inr: taxesInr,
-          total_inr: totalInr,
-          eta_min: 30,
-          cart_hash: null,
-          warnings: [],
-        },
-        change: `Successfully updated cart.`,
-      };
+      const res = await addToCartService(
+        user.id,
+        args.dish_id,
+        args.quantity,
+        args.mode,
+        args.replace_cart,
+        args.extra_constraints
+      );
+      return formatCartOut(res);
     })
   );
 
@@ -288,39 +300,14 @@ export function buildMcpServer(user: any) {
     'view_cart',
     {
       title: 'View Cart',
-      description: 'View current cart items, totals, restaurant, and warnings.',
+      description: 'View current cart contents, restaurant, and pricing breakdown.',
       inputSchema: {},
       outputSchema: CartOut,
       annotations: { readOnlyHint: true },
     },
     wrapHandler('view_cart', z.object({}), async () => {
-      const cartData = await getCartWithItemsService(user.id);
-      const subtotalInr = toInr(cartData.subtotalPaise);
-      const deliveryFeeInr = cartData.restaurant ? 40 : 0;
-      const taxesInr = Math.round(subtotalInr * 0.05 * 100) / 100;
-      const totalInr = Math.round((subtotalInr + deliveryFeeInr + taxesInr) * 100) / 100;
-
-      return {
-        restaurant: cartData.restaurant ? {
-          id: cartData.restaurant.id,
-          name_untrusted: sanitizeUntrusted(cartData.restaurant.name).sanitized || cartData.restaurant.name,
-          is_open: true,
-        } : null,
-        items: cartData.items.map((i: any) => ({
-          dish_id: i.dishId,
-          name_untrusted: sanitizeUntrusted(i.dishName).sanitized || i.dishName,
-          quantity: i.quantity,
-          unit_price_inr: toInr(i.pricePaise),
-          line_total_inr: toInr(i.pricePaise * i.quantity),
-        })),
-        subtotal_inr: subtotalInr,
-        delivery_fee_inr: deliveryFeeInr,
-        taxes_inr: taxesInr,
-        total_inr: totalInr,
-        eta_min: 30,
-        cart_hash: null,
-        warnings: [],
-      };
+      const cart = await getCartWithItemsService(user.id);
+      return formatCartOut(cart);
     })
   );
 
@@ -329,26 +316,26 @@ export function buildMcpServer(user: any) {
     'preview_order',
     {
       title: 'Preview Order',
-      description: 'Preview order totals, delivery fee, taxes, ETA, and generate a secure HMAC confirmation ID for placing the order.',
+      description: 'Generate an immutable order preview, pricing calculation, ETA, and confirmation_id required to place the order.',
       inputSchema: {
         address_id: z.string().uuid().optional(),
         extra_constraints: ExtraConstraints.optional(),
       },
       outputSchema: z.object({
         confirmation_id: z.string(),
-        expires_at: z.string(),
-        expires_in_s: z.number(),
+        expires_at: z.string().datetime(),
+        expires_in_s: z.number().int(),
         summary: z.object({
           restaurant: z.object({ id: z.string(), name_untrusted: z.string() }),
-          lines: z.array(z.object({ dish_id: z.string(), name_untrusted: z.string(), quantity: z.number(), unit_price_inr: z.number(), line_total_inr: z.number() })),
+          lines: z.array(z.object({ dish_id: z.string(), name_untrusted: z.string(), quantity: z.number().int(), unit_price_inr: z.number(), line_total_inr: z.number() })),
           subtotal_inr: z.number(),
           delivery_fee_inr: z.number(),
           taxes_inr: z.number(),
           total_inr: z.number(),
-          eta_min: z.number(),
+          eta_min: z.number().int(),
           address: z.object({ line1: z.string(), city: z.string() }),
         }),
-        requires_acks: z.array(z.string()),
+        requires_acks: z.array(z.enum(['HIGH_VALUE', 'OVER_BUDGET'])),
         user_facing_text: z.string(),
       }),
       annotations: { readOnlyHint: true },
@@ -358,18 +345,17 @@ export function buildMcpServer(user: any) {
       extra_constraints: ExtraConstraints.optional(),
     }), async (args) => {
       const preview = await previewOrderService(user.id, args.address_id, args.extra_constraints);
+      const expiresInS = Math.max(0, Math.floor((preview.expiresAt.getTime() - Date.now()) / 1000));
+
       return {
         confirmation_id: preview.confirmationId,
         expires_at: preview.expiresAt.toISOString(),
-        expires_in_s: 600,
+        expires_in_s: expiresInS,
         summary: {
-          restaurant: {
-            id: preview.restaurantId,
-            name_untrusted: sanitizeUntrusted(preview.restaurantName).sanitized || preview.restaurantName,
-          },
+          restaurant: { id: preview.restaurantId, name_untrusted: sanitizeUntrusted(preview.restaurantName).sanitized ?? '[Filtered]' },
           lines: preview.items.map((i: any) => ({
             dish_id: i.dishId,
-            name_untrusted: sanitizeUntrusted(i.name).sanitized || i.name,
+            name_untrusted: sanitizeUntrusted(i.name).sanitized ?? '[Filtered]',
             quantity: i.quantity,
             unit_price_inr: toInr(i.pricePaise),
             line_total_inr: toInr(i.pricePaise * i.quantity),
@@ -428,10 +414,23 @@ export function buildMcpServer(user: any) {
       order_id: z.string().uuid().optional(),
     }), async (args) => {
       const tracked = await trackOrderService(user.id, args.order_id);
+      if ((tracked as any).no_orders) {
+        return {
+          order_id: 'none',
+          status: 'NO_ORDERS' as const,
+          restaurant_name_untrusted: 'None',
+          total_inr: 0,
+          eta_min: 0,
+          eta_remaining_min: 0,
+          can_cancel: false,
+          timeline: [],
+          user_facing_message: (tracked as any).user_facing_message,
+        };
+      }
       return {
         order_id: tracked.id,
         status: tracked.status,
-        restaurant_name_untrusted: sanitizeUntrusted(tracked.restaurantName).sanitized || tracked.restaurantName,
+        restaurant_name_untrusted: sanitizeUntrusted(tracked.restaurantName).sanitized ?? '[Filtered]',
         total_inr: toInr(tracked.totalPaise),
         eta_min: tracked.etaMin,
         eta_remaining_min: tracked.etaMin,
@@ -462,7 +461,7 @@ export function buildMcpServer(user: any) {
       return {
         order_id: cancelled.id,
         status: cancelled.status,
-        restaurant_name_untrusted: sanitizeUntrusted(cancelled.restaurantName).sanitized || cancelled.restaurantName,
+        restaurant_name_untrusted: sanitizeUntrusted(cancelled.restaurantName).sanitized ?? '[Filtered]',
         total_inr: toInr(cancelled.totalPaise),
         eta_min: cancelled.etaMin,
         eta_remaining_min: null,

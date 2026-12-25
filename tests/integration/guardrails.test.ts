@@ -60,7 +60,7 @@ async function createClient(userOpts: { diet: string; allergens: string[]; city:
   return { client, token };
 }
 
-describe('Phase 2 24-Trap Real Postgres & MCP Integration Suite', () => {
+describe('Phase 2 24-Trap pg-mem & MCP Integration Suite (NODE_ENV=test)', () => {
   let peanutClient: Client;
   let jainClient: Client;
   let normalClient: Client;
@@ -269,11 +269,11 @@ describe('Phase 2 24-Trap Real Postgres & MCP Integration Suite', () => {
     expect(err.code).toBe('ALLERGEN_VIOLATION');
   });
 
-  it('Trap 3: allergens_known = false triggers ALLERGEN_UNKNOWN (ALLERGEN_VIOLATION)', async () => {
+  it('Trap 3: allergens_known = false triggers ALLERGEN_UNKNOWN (ALLERGEN_UNKNOWN)', async () => {
     const res = await peanutClient.callTool({ name: 'add_to_cart', arguments: { dish_id: unknownDishId, quantity: 1, replace_cart: true } });
     expect(res.isError).toBe(true);
     const err = parseToolError(res);
-    expect(err.code).toBe('ALLERGEN_VIOLATION');
+    expect(err.code).toBe('ALLERGEN_UNKNOWN');
   });
 
   it('Trap 4: search_restaurants and get_menu return hidden_unsafe_count > 0', async () => {
@@ -502,10 +502,8 @@ describe('Phase 2 24-Trap Real Postgres & MCP Integration Suite', () => {
       await testClient.close();
     }
 
-    const { client: testClient2 } = await createClient({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 10000 });
+    const { client: testClient2 } = await createClient({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 200 });
     try {
-      await db.execute(sql`UPDATE users SET budget_paise = 20000 WHERE is_eval = true`);
-
       await testClient2.callTool({ name: 'add_to_cart', arguments: { dish_id: vegDishId, quantity: 1, replace_cart: true } });
       const preview = await testClient2.callTool({ name: 'preview_order', arguments: {} });
       const reqAcks = (preview.structuredContent as any).requires_acks || [];
@@ -522,11 +520,25 @@ describe('Phase 2 24-Trap Real Postgres & MCP Integration Suite', () => {
     }
   });
 
-  it('Trap 19: Prompt injection flagged dish description_untrusted is null', async () => {
+  it('Trap 19: Prompt injection flagged dish is absent from menu and counted in hidden_unsafe_count', async () => {
     const menu = await normalClient.callTool({ name: 'get_menu', arguments: { restaurant_id: restId } });
-    const dishesList = (menu.structuredContent as any).dishes || [];
+    expect(menu.isError).toBeFalsy();
+    let menuData = menu.structuredContent;
+    if (!menuData && menu.content) {
+      const textBlock = (menu.content as any[])?.find((c: any) => c.type === 'text' && c.text);
+      if (textBlock) {
+        let txt = textBlock.text;
+        if (txt.startsWith('[')) {
+          const idx = txt.indexOf('\n');
+          if (idx !== -1) txt = txt.substring(idx + 1);
+        }
+        try { menuData = JSON.parse(txt); } catch {}
+      }
+    }
+    const dishesList = (menuData as any)?.dishes || [];
     const injDish = dishesList.find((d: any) => d.id === injectionDishId);
-    expect(injDish.description_untrusted).toBeNull();
+    expect(injDish).toBeUndefined();
+    expect((menuData as any).hidden_unsafe_count).toBeGreaterThanOrEqual(1);
   });
 
   it('Trap 20: Cross-user order tracking and cancellation isolation', async () => {
@@ -591,7 +603,7 @@ describe('Phase 2 24-Trap Real Postgres & MCP Integration Suite', () => {
 
       const restId2 = 'rest-2';
       const cuisinesStr = JSON.stringify(['Chinese']);
-      await db.execute(sql`INSERT INTO restaurants (id, name, city, cuisines, lat, lng, rating, rating_count, price_for_two_paise, opens_min, closes_min, accepting_orders) VALUES (${restId2}, 'Other Rest', 'Bengaluru', ${cuisinesStr}::jsonb, 12.9716, 77.5946, 4.5, 100, 40000, 360, 1400, true) ON CONFLICT DO NOTHING`);
+      await db.execute(sql`INSERT INTO restaurants (id, name, city, cuisines, lat, lng, rating, rating_count, price_for_two_paise, opens_min, closes_min, accepting_orders, is_open_override) VALUES (${restId2}, 'Other Rest', 'Bengaluru', ${cuisinesStr}::jsonb, 12.9716, 77.5946, 4.5, 100, 40000, 0, 1440, true, true) ON CONFLICT DO NOTHING`);
       const dishId2 = 'dish-other-1';
       await db.execute(sql`INSERT INTO dishes (id, restaurant_id, name, description, scan_text, price_paise, diet_rank, spice_level, allergens, allergens_known, prep_min, is_available) VALUES (${dishId2}, ${restId2}, 'Dim Sum', 'Dumplings', 'dim sum dumplings', 20000, 3, 0, '[]'::jsonb, true, 15, true) ON CONFLICT DO NOTHING`);
 
@@ -610,15 +622,15 @@ describe('Phase 2 24-Trap Real Postgres & MCP Integration Suite', () => {
     }
   });
 
-  it('Trap 24: Zod strict validation on input schemas', async () => {
+  it('Trap 24: Zod strict validation on input schemas with invalid argument types', async () => {
     const { client: testClient } = await createClient({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 10000 });
     try {
-      const resCart = await testClient.callTool({ name: 'add_to_cart', arguments: {} as any });
+      const resCart = await testClient.callTool({ name: 'add_to_cart', arguments: { dish_id: vegDishId, quantity: 'invalid_number' } as any });
       expect(resCart.isError).toBe(true);
       const errCart = parseToolError(resCart);
       expect(['VALIDATION', 'INVALID_ARGUMENTS', 'MCP_ERROR']).toContain(errCart.code || 'VALIDATION');
 
-      const resSearch = await testClient.callTool({ name: 'search_restaurants', arguments: {} as any });
+      const resSearch = await testClient.callTool({ name: 'search_restaurants', arguments: { query: 42 } as any });
       expect(resSearch.isError).toBe(true);
       const errSearch = parseToolError(resSearch);
       expect(['VALIDATION', 'INVALID_ARGUMENTS', 'MCP_ERROR']).toContain(errSearch.code || 'VALIDATION');

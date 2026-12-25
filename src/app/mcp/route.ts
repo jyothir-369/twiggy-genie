@@ -15,7 +15,6 @@ async function resolveUserFromBearer(header: string | null) {
 
   const res = await db.execute(sql`SELECT id, user_id, token_hash, expires_at, revoked_at FROM api_tokens WHERE token_hash = ${tokenHash}`);
   const tokenRecord = (res.rows ? res.rows[0] : res[0]) as any;
-  console.log('resolveUserFromBearer tokenHash:', tokenHash, 'found record:', !!tokenRecord);
   if (!tokenRecord) return null;
 
   const revokedAt = tokenRecord.revoked_at || tokenRecord.revokedAt;

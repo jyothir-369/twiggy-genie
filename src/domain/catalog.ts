@@ -1,12 +1,28 @@
 import { db } from '@/db/client';
 import { restaurants, dishes, addresses, users } from '@/db/schema';
-import { eq, and, gte, sql } from 'drizzle-orm';
+import { eq, and, gte, inArray, sql } from 'drizzle-orm';
 import { calculateEtaMinutes } from './eta';
 import { isRestaurantOpen } from './hours';
-import { haversineDistanceKm } from './geo';
+import { haversineDistanceKm, resolveCity } from './geo';
 import { effectiveConstraints, ExtraConstraints, Constraints } from '@/guardrails/constraints';
 import { dishSafeSql, evaluateDish } from '@/guardrails/index';
 import { clock } from '@/lib/clock';
+
+export function normalizeDish(d: any) {
+  return {
+    ...d,
+    id: d?.id,
+    restaurantId: d?.restaurantId ?? d?.restaurant_id ?? d?.restaurantid,
+    pricePaise: d?.pricePaise ?? d?.price_paise ?? d?.pricepaise ?? 0,
+    dietRank: d?.dietRank ?? d?.diet_rank ?? d?.dietrank ?? 3,
+    spiceLevel: d?.spiceLevel ?? d?.spice_level ?? d?.spicelevel ?? 0,
+    allergensKnown: d?.allergensKnown ?? d?.allergens_known ?? d?.allergensknown ?? false,
+    prepMin: d?.prepMin ?? d?.prep_min ?? d?.prepmin ?? 20,
+    isAvailable: d?.isAvailable ?? d?.is_available ?? d?.isavailable ?? true,
+    injectionFlagged: d?.injectionFlagged ?? d?.injection_flagged ?? d?.injectionflagged ?? false,
+    scanText: d?.scanText ?? d?.scan_text ?? d?.scantext ?? '',
+  };
+}
 
 export const effectiveRadiusKm = (r: { delivery_radius_km?: number; deliveryRadiusKm?: number }, u: { is_eval?: boolean; isEval?: boolean }) => {
   const radius = r.delivery_radius_km ?? r.deliveryRadiusKm ?? 15;
@@ -22,10 +38,14 @@ export async function searchRestaurantsService(query: {
   userId?: string;
   query?: string;
   maxEta?: number;
+  vegOnly?: boolean;
+  maxDishPriceInr?: number;
   extraConstraints?: ExtraConstraints;
 }) {
-  let restRes = await db.execute(sql`SELECT * FROM restaurants WHERE city = ${query.city} AND accepting_orders = true`);
+  const city = resolveCity(query.city);
+  let restRes = await db.execute(sql`SELECT * FROM restaurants WHERE city = ${city} AND accepting_orders = true`);
   let list = restRes.rows || restRes;
+  console.log('searchRestaurantsService query city:', city, 'list length:', list.length);
 
   if (query.cuisine) {
     const c = query.cuisine;
@@ -56,6 +76,18 @@ export async function searchRestaurantsService(query: {
     userAddress = addrRes.rows?.[0] || addrRes[0];
   }
 
+  let allDishes: any[] = [];
+  const rawDishes = await db.execute(sql`SELECT * FROM dishes`);
+  const rows = rawDishes.rows || rawDishes;
+  allDishes = rows.map(normalizeDish);
+
+  const dishesByRest: Record<string, any[]> = {};
+  for (const d of allDishes) {
+    const rid = d.restaurantId ?? d.restaurant_id ?? d.restaurantid;
+    if (!dishesByRest[rid]) dishesByRest[rid] = [];
+    dishesByRest[rid].push(d);
+  }
+
   const results = [];
   for (const r of list) {
     const isOpen = isRestaurantOpen(r, clock.now());
@@ -80,14 +112,18 @@ export async function searchRestaurantsService(query: {
 
     if (query.maxEta && etaMinutes > query.maxEta) continue;
 
-    const dishesRes = await db.execute(sql`SELECT * FROM dishes WHERE restaurant_id = ${r.id}`);
-    const rDishes = dishesRes.rows || dishesRes;
+    const rDishes = dishesByRest[r.id] || [];
     const safeDishes = rDishes.filter((d: any) => {
       const isAvail = d.is_available ?? d.isAvailable ?? true;
       if (isAvail === false || isAvail === 0 || isAvail === 'false' || isAvail === 'f') return false;
+      if (query.vegOnly && d.dietRank > 1) return false;
+      if (query.maxDishPriceInr !== undefined && d.pricePaise > query.maxDishPriceInr * 100) return false;
       const violations = evaluateDish(d, r, constraints, clock.now());
       return violations.length === 0;
     });
+
+    if (query.vegOnly && safeDishes.length === 0) continue;
+    if (query.maxDishPriceInr !== undefined && safeDishes.length === 0) continue;
 
     if (query.query) {
       const q = query.query.toLowerCase();
@@ -96,15 +132,21 @@ export async function searchRestaurantsService(query: {
       if (!nameMatch && !dishMatch) continue;
     }
 
+    const cleanedMatchingDishes = safeDishes.map((d: any) => {
+      const { scanText, ...rest } = d;
+      return rest;
+    });
+
     results.push({
       ...r,
       isOpen,
       etaMinutes,
       distanceKm,
-      matchingDishes: safeDishes,
+      matchingDishes: cleanedMatchingDishes,
     });
   }
 
+  console.log('DEBUG searchRestaurantsService results count:', results.length);
   return results;
 }
 
@@ -113,8 +155,9 @@ export async function getRestaurantMenuService(restaurantId: string, userId?: st
   const restaurant = restRes.rows?.[0] || restRes[0];
   if (!restaurant) return null;
 
-  const dishesRes = await db.execute(sql`SELECT * FROM dishes WHERE restaurant_id = ${restaurantId}`);
-  const menuDishes = dishesRes.rows || dishesRes;
+  const dishRes = await db.execute(sql`SELECT * FROM dishes WHERE restaurant_id = ${restaurantId}`);
+  const rawMenuDishes = dishRes.rows || dishRes;
+  const menuDishes = rawMenuDishes.map(normalizeDish);
   const isOpen = isRestaurantOpen(restaurant, clock.now());
 
   let user = null;
@@ -135,7 +178,8 @@ export async function getRestaurantMenuService(restaurantId: string, userId?: st
     const isAvail = d.is_available ?? d.isAvailable ?? true;
     const violations = evaluateDish(d, restaurant, constraints, clock.now());
     if (violations.length === 0 && (isAvail === true || isAvail === 1 || isAvail === 'true' || isAvail === 't')) {
-      safeDishes.push(d);
+      const { scanText, ...rest } = d;
+      safeDishes.push(rest);
     } else {
       hiddenUnsafeCount++;
     }

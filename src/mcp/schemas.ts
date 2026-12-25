@@ -38,8 +38,8 @@ export const CartOut = z.object({
 });
 
 export const OrderOut = z.object({
-  order_id: z.string().uuid(),
-  status: z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']),
+  order_id: z.string(),
+  status: z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'NO_ORDERS']),
   restaurant_name_untrusted: z.string(),
   total_inr: Inr,
   eta_min: z.number().int(),
@@ -47,7 +47,9 @@ export const OrderOut = z.object({
   can_cancel: z.boolean(),
   timeline: z.array(z.object({ status: z.string(), at: z.string() })),
   idempotent_replay: z.boolean().optional(),
-});
+  ack_mode: z.string().optional(),
+  user_facing_message: z.string().optional(),
+}).strict();
 
 export const ErrorOut = z.object({
   error: z.object({

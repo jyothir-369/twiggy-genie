@@ -17,12 +17,13 @@ export function evaluateDish(
   const isAvailable = d.isAvailable ?? d.is_available ?? true;
   const dietRank = d.dietRank ?? d.diet_rank ?? 3;
   const spiceLevel = d.spiceLevel ?? d.spice_level ?? 0;
-  const allergensKnown = d.allergensKnown ?? d.allergens_known ?? true;
+  const allergensKnown = d.allergensKnown ?? d.allergens_known ?? false;
   const scanText = d.scanText ?? d.scan_text ?? '';
   const allergens = d.allergens ?? [];
+  const injectionFlagged = d.injectionFlagged ?? d.injection_flagged ?? false;
 
   const v: { code: ErrorCode; allergen?: string; dishRank?: number }[] = [];
-  if (!isAvailable) {
+  if (!isAvailable || injectionFlagged) {
     v.push({ code: 'DISH_UNAVAILABLE' });
   }
   if (!dietAllows(dietRank, c.dietRank)) {
@@ -30,7 +31,11 @@ export function evaluateDish(
   }
   const allergenViols = allergenViolations({ allergens, allergensKnown, scanText }, c?.allergens || []);
   for (const av of allergenViols) {
-    v.push({ code: 'ALLERGEN_VIOLATION', allergen: av.allergen });
+    if (av.code === 'ALLERGEN_UNKNOWN') {
+      v.push({ code: 'ALLERGEN_UNKNOWN' });
+    } else {
+      v.push({ code: 'ALLERGEN_VIOLATION', allergen: av.allergen });
+    }
   }
   if (c?.maxSpice !== undefined && spiceLevel > c.maxSpice) {
     v.push({ code: 'SPICE_EXCEEDED' });
@@ -64,5 +69,5 @@ export function dishSafeSql(c: Constraints) {
   const allTerms = allergenList.flatMap(a => aliasesFor(a));
   const regexPattern = allTerms.length > 0 ? allTerms.map(t => `\\b${t}\\b`).join('|') : '^$';
 
-  return sql`diet_rank <= ${maxDiet} AND allergens_known AND NOT (allergens ?| ${sql.raw(`ARRAY[${allergenList.map(a => `'${a}'`).join(',')}]`)}::text[]) AND NOT (scan_text ~* ${regexPattern})`;
+  return sql`diet_rank <= ${maxDiet} AND allergens_known AND NOT (allergens ?| ${allergenList}::text[]) AND NOT (scan_text ~* ${regexPattern})`;
 }

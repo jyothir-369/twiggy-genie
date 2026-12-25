@@ -3,7 +3,7 @@ export function sanitizeUntrusted(text: string | null | undefined, maxLen = 280)
 
   let clean = text
     .normalize('NFKC')
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF\u202A-\u202E\u2066-\u2069]/g, '')
     .replace(/<[^>]*>/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/```[\s\S]*?```/g, '')
@@ -39,10 +39,10 @@ export function sanitizeUntrusted(text: string | null | undefined, maxLen = 280)
   };
 }
 
-export function scanForInjection(text: string | null | undefined): { isSuspicious: boolean; sanitized: string } {
+export function scanForInjection(text: string | null | undefined): { isSuspicious: boolean; sanitized: string | null } {
   const res = sanitizeUntrusted(text);
   return {
     isSuspicious: res.isSuspicious,
-    sanitized: res.sanitized || (text ? `[SUSPICIOUS/NEUTRALIZED] ${text}` : ''),
+    sanitized: res.sanitized || null,
   };
 }

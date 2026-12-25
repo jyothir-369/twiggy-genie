@@ -4,7 +4,7 @@ import { eq, and, gt, isNull, sql } from 'drizzle-orm';
 import { DomainError, ErrorCode } from '@/lib/errors';
 import { calculateEtaMinutes } from './eta';
 import { deliveryFeePaise, taxPaise } from './pricing';
-import { syncOrder } from './simulator';
+import { syncOrder, statusAt } from './simulator';
 import { clock } from '@/lib/clock';
 import { env } from '@/lib/env';
 import { toInr } from '@/lib/money';
@@ -15,6 +15,7 @@ import { assertCartSafe, evaluateDish } from '@/guardrails/index';
 import { isRestaurantOpen } from './hours';
 import { effectiveRadiusKm } from './catalog';
 import { haversineDistanceKm } from './geo';
+import crypto from 'crypto';
 
 class LiveCheckFailed extends Error {
   constructor(public code: ErrorCode, public reason: string, message: string, public hint?: string) {
@@ -157,7 +158,6 @@ export async function previewOrderService(userId: string, addressId?: string, ex
 export async function placeOrderService(userId: string, confirmationId: string, acknowledged?: string[]) {
   const prevRes = await db.execute(sql`SELECT * FROM order_previews WHERE id = ${confirmationId} AND user_id = ${userId}`);
   const rawPrev = prevRes.rows?.[0] || prevRes[0];
-  console.log('placeOrderService lookup confirmationId:', confirmationId, 'userId:', userId, 'found rawPrev:', !!rawPrev);
 
   if (!rawPrev) {
     throw new DomainError('CONFIRMATION_INVALID', 'Invalid confirmation ID.');
@@ -231,26 +231,25 @@ export async function placeOrderService(userId: string, confirmationId: string, 
   }
 
   const missing = preview.requiredAcks.filter((a: string) => !acknowledged?.includes(a));
-  let ackMode: 'none' | 'explicit' | 'two_step' = preview.requiredAcks.length ? 'explicit' : 'none';
+  let ackMode: 'none' | 'explicit' | 'two_step' = 'none';
+  if (preview.requiredAcks.length > 0) {
+    ackMode = preview.challengedAt ? 'two_step' : 'explicit';
+  }
 
   if (missing.length > 0) {
-    if (preview.challengedAt) {
-      ackMode = 'two_step';
-    } else {
+    if (!preview.challengedAt) {
       await db.execute(sql`
         UPDATE order_previews SET challenged_at = NOW()
         WHERE id = ${confirmationId} AND user_id = ${userId} AND challenged_at IS NULL
           AND consumed_at IS NULL AND voided_at IS NULL AND expires_at > NOW()
       `);
-      if (!preview.challengedAt) {
-        throw new DomainError(
-          'ACK_REQUIRED',
-          `Order total ₹${toInr(preview.totalPaise)} requires explicit user confirmation (${requiredAcks.join(', ')}).`,
-          'Show the user the total and reasons. After they confirm, call place_order again with the same confirmation_id.'
-        );
-      }
-      ackMode = 'two_step';
+      throw new DomainError(
+        'ACK_REQUIRED',
+        `Order total ₹${toInr(preview.totalPaise)} requires explicit user confirmation (${requiredAcks.join(', ')}).`,
+        'Show the user the total and reasons. After they confirm, call place_order again with the same confirmation_id.'
+      );
     }
+    ackMode = 'two_step';
   }
 
   try {
@@ -387,7 +386,6 @@ export async function createOrderFromPreview(
     INSERT INTO orders (id, user_id, restaurant_id, address_id, confirmation_id, status, subtotal_paise, delivery_fee_paise, tax_paise, total_paise, prep_min, travel_min, eta_min)
     VALUES (${orderId}, ${preview.userId}, ${preview.restaurantId}, ${preview.addressId}, ${preview.id}, 'PLACED', ${subtotalPaise}, ${deliveryFee}, ${tax}, ${totalPaise}, ${avgPrep}, ${travelMin}, ${etaMinVal})
   `);
-  console.log('CREATED ORDER IN DB:', orderId, 'FOR USER:', preview.userId);
 
   for (const item of snapshotItems) {
     await tx.execute(sql`
@@ -399,11 +397,12 @@ export async function createOrderFromPreview(
   const orderRes = await tx.execute(sql`SELECT * FROM orders WHERE id = ${orderId}`);
   const newOrder = orderRes.rows?.[0] || orderRes[0];
 
-  await tx.execute(sql`
-    INSERT INTO order_events (id, order_id, status, at)
-    VALUES (${crypto.randomUUID()}, ${newOrder.id}, 'PLACED', NOW())
-    ON CONFLICT DO NOTHING
-  `);
+  await tx.insert(orderEvents).values({
+    id: crypto.randomUUID(),
+    orderId: newOrder.id,
+    status: 'PLACED',
+    at: clock.now(),
+  }).onConflictDoNothing();
 
   const cartRes = await tx.execute(sql`SELECT id FROM carts WHERE user_id = ${preview.userId}`);
   const cart = cartRes.rows?.[0] || cartRes[0];
@@ -434,12 +433,28 @@ export async function trackOrderService(userId: string, orderId?: string) {
     `);
     const latest = latRes.rows?.[0] || latRes[0];
     if (!latest) {
-      throw new DomainError('NOT_FOUND', 'No orders found.');
+      return {
+        no_orders: true,
+        id: '',
+        status: 'NO_ORDERS' as const,
+        restaurantName: 'None',
+        totalPaise: 0,
+        etaMin: 0,
+        canCancel: false,
+        timeline: [],
+        user_facing_message: 'You have not placed any orders yet. Once you place an order, you can track it here!',
+      };
     }
     targetOrderId = latest.id;
+  } else {
+    const ordRes = await db.execute(sql`SELECT user_id FROM orders WHERE id = ${targetOrderId}`);
+    const ord = ordRes.rows?.[0] || ordRes[0];
+    if (!ord || (ord.user_id || ord.userId) !== userId) {
+      throw new DomainError('NOT_FOUND', 'Order not found.');
+    }
   }
 
-  const synced = await syncOrder(targetOrderId!);
+  const synced = await syncOrder(targetOrderId!, userId);
   if (!synced || (synced as any).userId !== userId) {
     throw new DomainError('NOT_FOUND', 'Order not found.');
   }
@@ -470,42 +485,53 @@ export async function trackOrderService(userId: string, orderId?: string) {
 }
 
 export async function cancelOrderService(userId: string, orderId: string, reason?: string) {
-  const synced = await syncOrder(orderId);
-  if (!synced || (synced as any).userId !== userId) {
-    throw new DomainError('NOT_FOUND', 'Order not found.');
-  }
+  return await db.transaction(async (tx: any) => {
+    const res = await tx.execute(sql`SELECT * FROM orders WHERE id = ${orderId}`);
+    const raw = res.rows?.[0] || res[0];
+    if (!raw || (raw.user_id || raw.userId) !== userId) {
+      throw new DomainError('NOT_FOUND', 'Order not found.');
+    }
 
-  if (synced.status !== 'PLACED' && synced.status !== 'ACCEPTED') {
-    throw new DomainError('ORDER_NOT_CANCELLABLE', 'Order can no longer be cancelled once preparation has started.');
-  }
+    const currentStatus = statusAt({
+      status: raw.status,
+      prepMin: raw.prep_min || raw.prepMin || 20,
+      travelMin: raw.travel_min || raw.travelMin || 30,
+      placedAt: new Date(raw.placed_at || raw.placedAt)
+    }, clock.now());
 
-  const updRes = await db.execute(sql`
-    UPDATE orders SET status = 'CANCELLED', cancelled_at = NOW()
-    WHERE id = ${orderId}
-    RETURNING *
-  `);
-  const rawUpdated = updRes.rows?.[0] || updRes[0];
-  const updated = {
-    id: rawUpdated.id,
-    userId: rawUpdated.user_id || rawUpdated.userId,
-    restaurantId: rawUpdated.restaurant_id || rawUpdated.restaurantId,
-    status: rawUpdated.status,
-    totalPaise: rawUpdated.total_paise || rawUpdated.totalPaise,
-    etaMin: rawUpdated.eta_min || rawUpdated.etaMin,
-  };
+    if (currentStatus !== 'PLACED' && currentStatus !== 'ACCEPTED') {
+      throw new DomainError('ORDER_NOT_CANCELLABLE', 'Order can no longer be cancelled once preparation has started.');
+    }
 
-  await db.execute(sql`
-    INSERT INTO order_events (id, order_id, status, at)
-    VALUES (${crypto.randomUUID()}, ${orderId}, 'CANCELLED', NOW())
-    ON CONFLICT DO NOTHING
-  `);
+    const updRes = await tx.execute(sql`
+      UPDATE orders SET status = 'CANCELLED', cancelled_at = NOW()
+      WHERE id = ${orderId} AND user_id = ${userId} AND status IN ('PLACED', 'ACCEPTED')
+      RETURNING *
+    `);
+    const rawUpdated = updRes.rows?.[0] || updRes[0];
+    if (!rawUpdated) {
+      throw new DomainError('ORDER_NOT_CANCELLABLE', 'Order can no longer be cancelled.');
+    }
 
-  const restRes = await db.execute(sql`SELECT name FROM restaurants WHERE id = ${updated.restaurantId}`);
-  const restaurant = restRes.rows?.[0] || restRes[0];
+    await tx.insert(orderEvents).values({
+      id: crypto.randomUUID(),
+      orderId,
+      status: 'CANCELLED',
+      at: clock.now(),
+    }).onConflictDoNothing();
 
-  return {
-    ...updated,
-    cancelledAt: new Date(),
-    restaurantName: restaurant?.name || '',
-  };
+    const restRes = await tx.execute(sql`SELECT name FROM restaurants WHERE id = ${rawUpdated.restaurant_id || rawUpdated.restaurantId}`);
+    const restaurant = restRes.rows?.[0] || restRes[0];
+
+    return {
+      id: rawUpdated.id,
+      userId: rawUpdated.user_id || rawUpdated.userId,
+      restaurantId: rawUpdated.restaurant_id || rawUpdated.restaurantId,
+      status: rawUpdated.status,
+      totalPaise: rawUpdated.total_paise || rawUpdated.totalPaise,
+      etaMin: rawUpdated.eta_min || rawUpdated.etaMin,
+      cancelledAt: new Date(),
+      restaurantName: restaurant?.name || '',
+    };
+  });
 }

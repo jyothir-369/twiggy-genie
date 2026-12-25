@@ -12,21 +12,48 @@ const ALIASES: Record<string, string[]> = {
 };
 
 export function normalizeAllergens(raw: any): string[] {
-  if (!raw) return [];
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return normalizeAllergens(parsed);
+      } catch {
+        throw new Error(`Malformed allergen JSON string: ${trimmed}`);
+      }
+    }
+    if (!trimmed) return [];
+    const parts = trimmed.replace(/[{}]/g, '').split(',').map(s => s.trim()).filter(Boolean);
+    return normalizeAllergens(parts);
+  }
+
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    if (raw !== null && Object.keys(raw).length === 0) {
+      return [];
+    }
+    throw new Error(`Malformed allergen metadata: expected array or string, got object`);
+  }
+
+  if (!Array.isArray(raw)) {
+    throw new Error(`Malformed allergen metadata: expected array or string, got ${typeof raw}`);
+  }
+
   let list: string[] = [];
-  if (Array.isArray(raw)) {
-    list = raw.map(String);
-  } else if (typeof raw === 'string') {
-    list = raw.replace(/[{}]/g, '').split(',').map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
-  } else {
-    return [];
+  for (const item of raw) {
+    if (item === undefined || item === null || typeof item !== 'string') {
+      throw new Error(`Malformed allergen entry: expected non-empty string, got ${JSON.stringify(item)}`);
+    }
+    const strItem = item.trim();
+    if (!strItem) {
+      throw new Error(`Malformed allergen entry: empty string`);
+    }
+    list.push(strItem);
   }
 
   const expanded: string[] = [];
   for (const item of list) {
-    if (!item || typeof item !== 'string') continue;
     const cleaned = item.toLowerCase().trim();
-    if (!cleaned) continue;
     if (cleaned === 'nut' || cleaned === 'nuts' || cleaned === 'tree nut') {
       expanded.push('peanut', 'tree_nut');
       continue;

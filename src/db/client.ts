@@ -6,6 +6,8 @@ import ws from 'ws';
 import * as schema from './schema';
 import { env } from '@/lib/env';
 import { newDb } from 'pg-mem';
+import fs from 'fs';
+import path from 'path';
 import crypto from 'crypto';
 
 let db: any;
@@ -13,200 +15,41 @@ let pool: any;
 
 const useMem = process.env.USE_PG_MEM === 'true' || process.env.NODE_ENV === 'test';
 
+let globalPgMem = (globalThis as any).__twiggyPgMemDb;
+
 if (useMem) {
-  let mem = (globalThis as any).__pgMem__;
-  if (!mem) {
-    mem = newDb();
-    (globalThis as any).__pgMem__ = mem;
-    (globalThis as any).__twiggyPgMemDb = undefined;
-
-    mem.public.registerFunction({
-      name: 'gen_random_uuid',
-      implementation: () => crypto.randomUUID(),
-    });
-  }
-
-  const tables = [
-    `CREATE TABLE IF NOT EXISTS users (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      email text UNIQUE,
-      password_hash text,
-      name text DEFAULT 'Guest' NOT NULL,
-      diet text DEFAULT 'veg' NOT NULL,
-      allergens jsonb DEFAULT '[]'::jsonb NOT NULL,
-      budget_paise integer DEFAULT 50000 NOT NULL,
-      city text NOT NULL,
-      is_eval boolean DEFAULT false NOT NULL,
-      created_at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS addresses (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      label text DEFAULT 'Home' NOT NULL,
-      line1 text NOT NULL,
-      city text NOT NULL,
-      lat double precision NOT NULL,
-      lng double precision NOT NULL,
-      is_default boolean DEFAULT false NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS api_tokens (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      token_hash text NOT NULL UNIQUE,
-      kind text NOT NULL,
-      expires_at timestamp with time zone NOT NULL,
-      revoked_at timestamp with time zone,
-      last_used_at timestamp with time zone,
-      created_at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS restaurants (
-      id text PRIMARY KEY,
-      name text NOT NULL,
-      city text NOT NULL,
-      locality text,
-      cuisines jsonb DEFAULT '[]'::jsonb NOT NULL,
-      lat double precision NOT NULL,
-      lng double precision NOT NULL,
-      rating real DEFAULT 0 NOT NULL,
-      rating_count integer DEFAULT 0 NOT NULL,
-      price_for_two_paise integer,
-      opens_min smallint,
-      closes_min smallint,
-      is_open_override boolean,
-      accepting_orders boolean DEFAULT true NOT NULL,
-      avg_prep_min smallint DEFAULT 20 NOT NULL,
-      delivery_radius_km real DEFAULT 15 NOT NULL,
-      description text,
-      injection_flagged boolean DEFAULT false NOT NULL,
-      created_at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS city_anchors (
-      city text PRIMARY KEY,
-      lat double precision NOT NULL,
-      lng double precision NOT NULL,
-      restaurant_count integer NOT NULL,
-      coverage_pct real NOT NULL,
-      method text NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS dishes (
-      id text PRIMARY KEY,
-      restaurant_id text NOT NULL,
-      name text NOT NULL,
-      description text,
-      scan_text text NOT NULL,
-      category text,
-      price_paise integer NOT NULL,
-      diet_rank smallint NOT NULL,
-      spice_level smallint DEFAULT 0 NOT NULL,
-      allergens jsonb DEFAULT '[]'::jsonb NOT NULL,
-      allergens_known boolean DEFAULT false NOT NULL,
-      prep_min smallint DEFAULT 20 NOT NULL,
-      rating real,
-      is_available boolean DEFAULT true NOT NULL,
-      injection_flagged boolean DEFAULT false NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS carts (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL UNIQUE,
-      restaurant_id text,
-      version integer DEFAULT 0 NOT NULL,
-      updated_at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS cart_items (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      cart_id uuid NOT NULL,
-      dish_id text NOT NULL,
-      quantity smallint NOT NULL,
-      CONSTRAINT cart_item_uq UNIQUE(cart_id, dish_id)
-    )`,
-    `CREATE TABLE IF NOT EXISTS order_previews (
-      id text PRIMARY KEY,
-      user_id uuid NOT NULL,
-      cart_id uuid NOT NULL,
-      cart_hash text NOT NULL,
-      address_id uuid NOT NULL,
-      restaurant_id text NOT NULL,
-      total_paise integer NOT NULL,
-      required_acks jsonb DEFAULT '[]'::jsonb NOT NULL,
-      snapshot jsonb NOT NULL,
-      expires_at timestamp with time zone NOT NULL,
-      consumed_at timestamp with time zone,
-      voided_at timestamp with time zone,
-      void_reason text,
-      challenged_at timestamp with time zone,
-      created_at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS orders (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      restaurant_id text NOT NULL,
-      address_id uuid NOT NULL,
-      confirmation_id text NOT NULL UNIQUE,
-      status text DEFAULT 'PLACED' NOT NULL,
-      subtotal_paise integer NOT NULL,
-      delivery_fee_paise integer NOT NULL,
-      tax_paise integer NOT NULL,
-      total_paise integer NOT NULL,
-      prep_min smallint NOT NULL,
-      travel_min smallint NOT NULL,
-      eta_min smallint NOT NULL,
-      placed_at timestamp with time zone DEFAULT now() NOT NULL,
-      cancelled_at timestamp with time zone
-    )`,
-    `CREATE TABLE IF NOT EXISTS order_items (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      order_id uuid NOT NULL,
-      dish_id text NOT NULL,
-      name_snapshot text NOT NULL,
-      unit_price_paise integer NOT NULL,
-      quantity smallint NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS order_events (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      order_id uuid NOT NULL,
-      status text NOT NULL,
-      at timestamp with time zone NOT NULL,
-      CONSTRAINT oe_uq UNIQUE(order_id, status)
-    )`,
-    `CREATE TABLE IF NOT EXISTS chat_threads (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      state jsonb DEFAULT '{}'::jsonb NOT NULL,
-      messages jsonb DEFAULT '[]'::jsonb NOT NULL,
-      updated_at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS tool_audit_log (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid,
-      source text NOT NULL,
-      tool text NOT NULL,
-      args jsonb,
-      outcome text NOT NULL,
-      error_code text,
-      latency_ms integer,
-      at timestamp with time zone DEFAULT now() NOT NULL
-    )`,
-    `CREATE TABLE IF NOT EXISTS gate_transitions (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      thread_id uuid NOT NULL,
-      user_id uuid NOT NULL,
-      execution_id text NOT NULL,
-      preview_id text,
-      cart_hash text,
-      from_stage text NOT NULL,
-      to_stage text NOT NULL,
-      at timestamp with time zone DEFAULT now() NOT NULL
-    )`
-  ];
-
-  for (const sqlStmt of tables) {
-    try {
-      mem.public.none(sqlStmt);
-    } catch {}
-  }
-
-  let globalPgMem = (globalThis as any).__twiggyPgMemDb;
   if (!globalPgMem) {
+    let mem = (globalThis as any).__pgMem__;
+    if (!mem) {
+      mem = newDb();
+      (globalThis as any).__pgMem__ = mem;
+
+      mem.public.registerFunction({
+        name: 'gen_random_uuid',
+        implementation: () => crypto.randomUUID(),
+      });
+
+      const migrationFiles = [
+        'drizzle/0000_spooky_miracleman.sql',
+        'drizzle/0001_allergens_known_default_false.sql',
+      ];
+
+      for (const migFile of migrationFiles) {
+        const migrationSqlPath = path.join(process.cwd(), migFile);
+        if (fs.existsSync(migrationSqlPath)) {
+          const migrationSql = fs.readFileSync(migrationSqlPath, 'utf8');
+          const statements = migrationSql.split('--> statement-breakpoint');
+          for (const stmt of statements) {
+            const clean = stmt.replace(/CREATE EXTENSION[\s\S]*?;/gi, '').trim();
+            if (clean) {
+              // Fail visibly on unexpected initialization errors by allowing errors to throw
+              mem.public.none(clean);
+            }
+          }
+        }
+      }
+    }
+
     const sanitizeValues = (vals: any[]) => {
       if (!vals || !Array.isArray(vals)) return vals;
       return vals.map((v: any) => {
@@ -325,7 +168,16 @@ if (useMem) {
 
     db = drizzleNode(pool, { schema, casing: 'snake_case' });
 
-    globalPgMem = { pool, db };
+    let seedPromise: Promise<void> | undefined = undefined;
+    if (process.env.USE_PG_MEM === 'true' && process.env.NODE_ENV !== 'test') {
+      seedPromise = import('../../scripts/seed').then(({ runSeed }) => {
+        return runSeed();
+      }).catch(err => {
+        console.error('Auto-seed on startup failed:', err);
+      });
+    }
+
+    globalPgMem = { pool, db, seedPromise };
     (globalThis as any).__twiggyPgMemDb = globalPgMem;
   } else {
     pool = globalPgMem.pool;
