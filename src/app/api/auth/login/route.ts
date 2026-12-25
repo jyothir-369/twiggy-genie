@@ -1,34 +1,54 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/client';
-import { users } from '@/db/schema';
 import { verifyPassword } from '@/auth/password';
 import { createSessionJwt } from '@/auth/session';
-import { eq } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
+import { checkRateLimit } from '@/lib/rateLimit';
+import { z } from 'zod';
+
+const LoginSchema = z.object({
+  email: z.string().trim().email().toLowerCase(),
+  password: z.string().min(1),
+});
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { email, password } = body;
+    const clientIp = req.headers.get('x-forwarded-for') || '127.0.0.1';
+    const json = await req.json().catch(() => ({}));
+    const body = LoginSchema.parse(json);
+    const email = body.email;
 
-    if (!email || !password) {
-      return NextResponse.json({ error: { code: 'VALIDATION', message: 'Email and password are required.' } }, { status: 400 });
-    }
+    checkRateLimit(`login_${email}_${clientIp}`, 10, 60000);
 
-    const [user] = await db.select().from(users).where(eq(users.email, email));
-    if (!user || !user.passwordHash) {
+    const userRes = await db.execute(sql`
+      SELECT id, email, password_hash AS "passwordHash", name, city
+      FROM users
+      WHERE email = ${email}
+    `);
+    const user = (userRes.rows ? userRes.rows[0] : (userRes[0] as any)) as any;
+    const passwordHash = user ? (user.passwordHash || user.password_hash) : undefined;
+
+    if (!user || !passwordHash) {
       return NextResponse.json({ error: { code: 'UNAUTHENTICATED', message: 'Invalid email or password.' } }, { status: 401 });
     }
 
-    const isValid = await verifyPassword(user.passwordHash, password);
+    const isValid = await verifyPassword(passwordHash, body.password);
     if (!isValid) {
       return NextResponse.json({ error: { code: 'UNAUTHENTICATED', message: 'Invalid email or password.' } }, { status: 401 });
     }
 
     const sessionJwt = await createSessionJwt(user.id);
     const res = NextResponse.json({ success: true, user: { id: user.id, email: user.email, name: user.name } });
-    res.cookies.set('twiggy_session', sessionJwt, { httpOnly: true, secure: process.env.NODE_ENV === 'production', path: '/' });
+    res.cookies.set('twiggy_session', sessionJwt, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 7 * 24 * 60 * 60,
+    });
     return res;
   } catch (err: any) {
-    return NextResponse.json({ error: { code: 'VALIDATION', message: err.message } }, { status: 400 });
+    const status = err.code === 'RATE_LIMITED' ? 429 : err.code === 'UNAUTHENTICATED' ? 401 : 400;
+    return NextResponse.json({ error: { code: err.code || 'VALIDATION', message: err.message } }, { status });
   }
 }
