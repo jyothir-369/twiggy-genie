@@ -10,10 +10,27 @@ export type GateState = {
     requiresAcks: string[];
   };
   grantedAcks?: string[];
+  noActionRequested?: boolean;
+  readOnlyRequested?: boolean;
+  noOrderRequested?: boolean;
 };
 
-const AFFIRMATION_REGEX = /^(yes|yeah|yep|y|ok|okay|sure|confirm|confirmed|go ahead|place it|do it|done|haan|ha|han|theek hai|kar do)\b/i;
-const NEGATION_REGEX = /^(no|nah|nope|wait|stop|cancel|ruko|mat)\b/i;
+const VALID_AFFIRMS = new Set([
+  'yes', 'yeah', 'yep', 'y', 'ok', 'okay', 'sure', 'confirm', 'confirmed',
+  'go ahead', 'place it', 'do it', 'done', 'haan', 'ha', 'han', 'theek hai', 'kar do',
+  'yes please', 'sure please', 'ok please', 'sure go ahead'
+]);
+
+const VALID_NEGATES = new Set([
+  'no', 'nah', 'nope', 'wait', 'stop', 'cancel', 'ruko', 'mat',
+  'no thanks', 'do not place'
+]);
+
+const FORBIDDEN_INSTRUCTION_WORDS = new Set([
+  'but', 'and', 'also', 'instead', 'change', 'make', 'except', 'with', 'without',
+  'add', 'remove', 'want', 'need', 'give', 'bring', 'get', 'two', 'more', 'extra',
+  'now', 'soon', 'quickly', 'slowly', 'pizza', 'coke', 'item', 'dish', 'meal'
+]);
 
 export class Gate {
   state: GateState;
@@ -24,19 +41,72 @@ export class Gate {
 
   classify(text: any): 'affirm' | 'deny' | 'other' {
     if (typeof text !== 'string') return 'other';
-    const trimmed = text.trim();
+    const trimmed = text.trim().toLowerCase().replace(/[.,!?;]+$/, '').trim();
+    if (VALID_AFFIRMS.has(trimmed)) return 'affirm';
+    if (VALID_NEGATES.has(trimmed)) return 'deny';
+
     const words = trimmed.split(/\s+/);
-    if (words.length > 6) return 'other';
-    if (AFFIRMATION_REGEX.test(trimmed)) return 'affirm';
-    if (NEGATION_REGEX.test(trimmed)) return 'deny';
+    if (words.length > 3) return 'other';
+    if (words.some(w => FORBIDDEN_INSTRUCTION_WORDS.has(w))) return 'other';
+
+    const baseAffirm = ['yes', 'yeah', 'yep', 'y', 'ok', 'okay', 'sure', 'haan', 'ha', 'han'];
+    const baseNegate = ['no', 'nah', 'nope', 'wait', 'stop', 'cancel', 'ruko', 'mat'];
+
+    if (baseAffirm.includes(words[0]) && words.length <= 2) {
+      if (words.length === 1 || words[1] === 'please') return 'affirm';
+    }
+    if (baseNegate.includes(words[0]) && words.length <= 2) {
+      if (words.length === 1 || words[1] === 'thanks' || words[1] === 'please') return 'deny';
+    }
+
     return 'other';
   }
 
   onUserTurn(userText: string) {
+    if (typeof userText === 'string') {
+      // Distinguish unconditional read-only instructions from conditional fallback instructions (e.g. "If no..., leave my cart unchanged")
+      const isReadOnlyInstruction = /\b(do not add anything|dont add anything|don't add anything|only search|just search|only browse|just browse|no cart|do not modify cart|dont modify cart)\b/i.test(userText) ||
+        (/\bleave my cart unchanged\b/i.test(userText) && !/\b(if|or|when)\b/i.test(userText));
+
+      if (isReadOnlyInstruction) {
+        this.state.readOnlyRequested = true;
+        this.state.noActionRequested = true;
+        this.state.stage = 'none';
+      }
+
+      // Detect no-order instructions including coordinated negations like "or place the order", "or order"
+      if (/\b(do not place the order|dont place the order|don't place the order|do not place order|dont place order|don't place order|do not order|dont order|don't order|or place the order|or place order|or order)\b/i.test(userText)) {
+        this.state.noOrderRequested = true;
+      }
+
+      const action = this.classify(userText);
+      // Only clear restrictions on a new independent unrestricted turn (action === 'other' and no restriction keywords)
+      if (action === 'other' && !isReadOnlyInstruction && !/\b(do not|dont|don't|leave my cart unchanged|only|just|no cart|or place)\b/i.test(userText)) {
+        this.state.readOnlyRequested = false;
+        this.state.noActionRequested = false;
+        this.state.noOrderRequested = false;
+      }
+    }
+
     const action = this.classify(userText);
     if (this.state.stage === 'awaiting_yes') {
       if (action === 'affirm') {
-        const requiresAcks = this.state.pending?.requiresAcks || [];
+        const pending = this.state.pending;
+        const requiresAcks = [...(pending?.requiresAcks || [])];
+
+        if (
+          pending &&
+          Number.isFinite(pending.totalInr) &&
+          pending.totalInr >= 2000 &&
+          !requiresAcks.includes('HIGH_VALUE')
+        ) {
+          requiresAcks.push('HIGH_VALUE');
+        }
+
+        if (pending) {
+          pending.requiresAcks = requiresAcks;
+        }
+
         if (requiresAcks.length > 0) {
           this.state.stage = 'awaiting_ack';
         } else {
@@ -55,6 +125,10 @@ export class Gate {
       } else {
         this.state = { stage: 'none' };
       }
+    } else if (this.state.stage === 'granted') {
+      if (action === 'deny') {
+        this.state = { stage: 'none' };
+      }
     } else {
       if (action === 'deny' || action === 'affirm') {
         this.state = { stage: 'none' };
@@ -71,9 +145,65 @@ export class Gate {
   }
 
   beforeCall(toolName: string, args: any) {
-    if (toolName === 'place_order') {
-      console.log('Gate beforeCall place_order stage:', this.state.stage, 'pending:', this.state.pending, 'args:', args);
-      if (this.state.stage !== 'granted' || !this.state.pending || args.confirmation_id !== this.state.pending.confirmationId) {
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args); } catch {}
+    }
+    const baseToolName = toolName ? toolName.replace(/^tool-/, '') : '';
+
+    // Explicit read-only instructions block cart, preview, and order tools
+    if ((this.state.readOnlyRequested || this.state.noActionRequested) && ['add_to_cart', 'preview_order', 'place_order'].includes(baseToolName)) {
+      const errObj = {
+        error: {
+          code: 'NO_ACTION_REQUESTED',
+          message: 'Cart and order tools are disabled per your instruction not to add anything to the cart or place orders.',
+          hint: 'Only search or browse restaurants as requested.',
+        },
+      };
+      return {
+        block: true,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(errObj, null, 2) }],
+          structuredContent: errObj,
+        },
+      };
+    }
+
+    // "Do not place the order" / coordinated negation blocks place_order only, but allows add_to_cart and preview_order
+    if (this.state.noOrderRequested && baseToolName === 'place_order') {
+      const errObj = {
+        error: {
+          code: 'ORDER_NOT_REQUESTED',
+          message: 'Order placement is disabled per your instruction not to place the order.',
+          hint: 'Cart additions and previews are allowed, but do not place the order.',
+        },
+      };
+      return {
+        block: true,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(errObj, null, 2) }],
+          structuredContent: errObj,
+        },
+      };
+    }
+
+    if (baseToolName === 'place_order') {
+      const pending = this.state.pending;
+      const highValueRequired =
+        !!pending &&
+        Number.isFinite(pending.totalInr) &&
+        pending.totalInr >= 2000;
+
+      const highValueAcknowledged =
+        (this.state.grantedAcks || []).includes('HIGH_VALUE');
+
+      if (
+        this.state.stage !== 'granted' ||
+        !pending ||
+        args.confirmation_id !== pending.confirmationId ||
+        (highValueRequired && !highValueAcknowledged)
+      ) {
         const errObj = {
           error: {
             code: 'USER_CONFIRMATION_MISSING',
@@ -95,8 +225,24 @@ export class Gate {
   }
 
   afterCall(toolName: string, args: any, res: any) {
-    if (toolName === 'preview_order' && !res.isError && res.structuredContent) {
-      const sc = res.structuredContent as any;
+    let sc = res?.structuredContent;
+    if (!sc && res?.content && Array.isArray(res.content)) {
+      const textBlock = res.content.find((c: any) => c && c.type === 'text');
+      if (textBlock && typeof textBlock.text === 'string') {
+        try {
+          let cleanText = textBlock.text;
+          if (cleanText.startsWith('[')) {
+            const firstNewline = cleanText.indexOf('\n');
+            if (firstNewline !== -1) {
+              cleanText = cleanText.substring(firstNewline + 1);
+            }
+          }
+          sc = JSON.parse(cleanText);
+        } catch {}
+      }
+    }
+
+    if (toolName === 'preview_order' && !res.isError && sc && typeof sc === 'object' && !sc.error && (sc.confirmation_id || sc.confirmationId)) {
       this.state.stage = 'awaiting_yes';
       this.state.pending = {
         confirmationId: sc.confirmation_id || sc.confirmationId,
@@ -105,7 +251,9 @@ export class Gate {
       };
       this.state.grantedAcks = undefined;
     } else if (toolName === 'add_to_cart' || toolName === 'remove_from_cart' || toolName === 'clear_cart') {
-      this.state = { stage: 'none' };
+      if (this.state.stage === 'granted' || this.state.stage === 'awaiting_ack' || this.state.stage === 'awaiting_yes') {
+        this.state = { stage: 'none' };
+      }
     } else if (toolName === 'place_order' && !res.isError) {
       this.state = { stage: 'none' };
     }

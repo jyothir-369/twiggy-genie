@@ -1,34 +1,48 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 
 export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) => void }) {
   const [cart, setCart] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
+  const latestRequestIdRef = useRef(0);
 
   const fetchCart = async () => {
+    const reqId = ++latestRequestIdRef.current;
+    setLoading(true);
     try {
       const res = await fetch('/api/cart');
+      if (reqId !== latestRequestIdRef.current) return;
       if (res.ok) {
         const data = await res.json();
+        if (reqId !== latestRequestIdRef.current) return;
         setCart(data);
         setUnauthorized(false);
       } else if (res.status === 401) {
+        if (reqId !== latestRequestIdRef.current) return;
         setUnauthorized(true);
         setCart(null);
       }
     } catch (e) {
-      console.error(e);
+      if (reqId !== latestRequestIdRef.current) return;
+      console.error('Failed to fetch cart:', e);
+    } finally {
+      if (reqId === latestRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchCart();
-    const interval = setInterval(() => {
+    const handleCartRefresh = () => {
       fetchCart();
-    }, 3000);
-    return () => clearInterval(interval);
+    };
+    window.addEventListener('twiggy-cart-refresh', handleCartRefresh);
+    return () => {
+      window.removeEventListener('twiggy-cart-refresh', handleCartRefresh);
+    };
   }, []);
 
   const handleClear = async () => {
@@ -36,6 +50,8 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
     try {
       await fetch('/api/cart', { method: 'DELETE' });
       await fetchCart();
+    } catch (e) {
+      console.error(e);
     } finally {
       setLoading(false);
     }
@@ -75,10 +91,14 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
   }
 
   const subtotalPaise = cart.subtotalPaise || 0;
+  const deliveryFeePaise = cart.deliveryFeePaise || 0;
+  const taxPaise = cart.taxPaise || 0;
+  const totalPaise = cart.totalPaise || subtotalPaise;
+
   const subtotalInr = subtotalPaise / 100;
-  const deliveryFeeInr = cart.restaurant ? 40 : 0;
-  const taxesInr = Math.round(subtotalInr * 0.05 * 100) / 100;
-  const totalInr = subtotalInr + deliveryFeeInr + taxesInr;
+  const deliveryFeeInr = deliveryFeePaise / 100;
+  const taxesInr = taxPaise / 100;
+  const totalInr = totalPaise / 100;
 
   return (
     <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm space-y-4">
@@ -137,7 +157,7 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
           <span>₹{deliveryFeeInr}</span>
         </div>
         <div className="flex justify-between">
-          <span>Taxes (GST 5%)</span>
+          <span>Taxes</span>
           <span>₹{taxesInr}</span>
         </div>
         <div className="flex justify-between font-extrabold text-gray-900 text-sm pt-1 border-t border-dashed border-gray-200">

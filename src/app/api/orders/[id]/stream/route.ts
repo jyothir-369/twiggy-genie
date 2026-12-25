@@ -3,6 +3,8 @@ import { resolveUserFromRequest } from '@/auth/resolve';
 import { trackOrderService } from '@/domain/orders';
 import { syncOrder } from '@/domain/simulator';
 import { clock } from '@/lib/clock';
+import { db } from '@/db/client';
+import { sql } from 'drizzle-orm';
 
 export const maxDuration = 300;
 export const runtime = 'nodejs';
@@ -17,6 +19,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
   const { id } = await params;
   try {
+    const ordRes = await db.execute(sql`SELECT user_id FROM orders WHERE id = ${id}`);
+    const ord = ordRes.rows?.[0] || ordRes[0];
+    if (!ord || (ord.user_id || ord.userId) !== user.id) {
+      return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Order not found' } }, { status: 404 });
+    }
     await trackOrderService(user.id, id);
   } catch (err: any) {
     const code = err.code || 'NOT_FOUND';
@@ -30,12 +37,44 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         const enc = new TextEncoder();
         let lastStatus = '';
         const send = (event: string, data: unknown) => {
-          controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          try {
+            const frame =
+              `event: ${event}\n` +
+              `data: ${JSON.stringify(data)}\n\n`;
+            controller.enqueue(enc.encode(frame));
+          } catch {}
         };
 
-        while (!req.signal.aborted) {
+        const abortHandler = () => {
           try {
-            const order = await syncOrder(id, clock.now());
+            controller.close();
+          } catch {}
+        };
+        req.signal.addEventListener('abort', abortHandler);
+
+        try {
+          // Send current status immediately on connection
+          const initialOrder = await syncOrder(id, user.id, clock.now());
+          if (initialOrder && initialOrder.userId === user.id) {
+            lastStatus = initialOrder.status;
+            send('status', initialOrder);
+            if (['DELIVERED', 'CANCELLED'].includes(initialOrder.status)) {
+              controller.close();
+              return;
+            }
+          }
+        } catch (e: any) {
+          send('error', { code: e.code || 'ERROR', message: e.message });
+          controller.close();
+          return;
+        }
+
+        while (!req.signal.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          if (req.signal.aborted) break;
+
+          try {
+            const order = await syncOrder(id, user.id, clock.now());
             if (!order || order.userId !== user.id) {
               send('error', { code: 'NOT_FOUND', message: 'Order not found' });
               break;
@@ -55,9 +94,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           }
 
           send('ping', { time: clock.now().toISOString() });
-          await new Promise((resolve) => setTimeout(resolve, 2000));
         }
-        controller.close();
+        try {
+          controller.close();
+        } catch {}
       },
     });
 
