@@ -12,3 +12,29 @@ export function haversineDistanceKm(lat1: number, lon1: number, lat2: number, lo
 function toRad(deg: number): number {
   return deg * (Math.PI / 180);
 }
+
+export const SUPPORTED_CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'] as const;
+
+export const CITY_ALIASES: Record<string, string> = {
+  'bangalore': 'Bengaluru',
+  'bengaluru': 'Bengaluru',
+  'mumbai': 'Mumbai',
+  'bombay': 'Mumbai',
+  'delhi': 'Delhi',
+  'new delhi': 'Delhi',
+  'gurgaon': 'Gurugram',
+  'gurugram': 'Gurugram',
+  'hyderabad': 'Hyderabad',
+  'chennai': 'Chennai',
+  'pune': 'Pune',
+};
+
+export function resolveCity(raw: any): string {
+  if (!raw) return 'Bengaluru';
+  if (typeof raw === 'object' && raw !== null) {
+    raw = raw.city || raw.query || 'Bengaluru';
+  }
+  if (typeof raw !== 'string') return 'Bengaluru';
+  const norm = raw.trim().toLowerCase();
+  return CITY_ALIASES[norm] || raw.trim();
+}

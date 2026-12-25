@@ -36,21 +36,63 @@ export function mapDish(raw: any) {
 
   // Diet rank normalization (0 jain, 1 veg, 2 egg, 3 nonveg)
   let dietRank = 1;
-  const isVeg = Boolean(raw.is_veg !== undefined ? raw.is_veg : raw.isVeg);
-  const isJain = Boolean(raw.is_jain !== undefined ? raw.is_jain : raw.isJain);
-  const hasEgg = /\b(egg|omelette|anda|bhurji|mayo)\b/.test(rawScanText);
-  const hasNonVeg = /\b(chicken|mutton|fish|prawn|prawns|keema|beef|pork|chicken tikka)\b/.test(rawScanText);
+  const vegType = String(raw.veg_type || '').toLowerCase();
+  const jainFriendly = Boolean(raw.jain_friendly);
 
-  if (hasNonVeg) {
-    dietRank = 3;
-  } else if (hasEgg) {
-    dietRank = 2;
-  } else if (isJain) {
+  if (jainFriendly || vegType === 'jain') {
     dietRank = 0;
-  } else if (isVeg) {
+  } else if (vegType === 'veg') {
     dietRank = 1;
-  } else {
+  } else if (vegType === 'egg') {
+    dietRank = 2;
+  } else if (vegType === 'nonveg') {
     dietRank = 3;
+  } else {
+    const hasNonVeg = /\b(chicken|mutton|fish|prawn|prawns|keema|beef|pork|chicken tikka)\b/.test(rawScanText);
+    const hasEgg = /\b(egg|omelette|anda|bhurji|mayo)\b/.test(rawScanText);
+    if (hasNonVeg) dietRank = 3;
+    else if (hasEgg) dietRank = 2;
+    else dietRank = 1;
+  }
+
+  const rawSpice = Number(raw.spice_level ?? 1);
+  const spiceLevel = Math.min(3, Math.max(0, Math.round((rawSpice - 1) * 3 / 4)));
+
+  let allergens: string[] = [];
+  let allergensKnown = false;
+
+  const hasValidAllergenArray = Array.isArray(raw.allergens) && (() => {
+    for (const item of raw.allergens) {
+      if (typeof item !== 'string' || item.trim().length === 0) {
+        return false;
+      }
+    }
+    return true;
+  })();
+
+  if (hasValidAllergenArray) {
+    allergens = raw.allergens.map((s: string) => s.trim());
+    allergensKnown = true;
+  } else {
+    allergens = [];
+    allergensKnown = false;
+  }
+
+  // Must not let allergens_known: true override missing or malformed raw.allergens.
+  // Preserve explicit false. Treat malformed flag values as fail-closed.
+  if (raw.allergens_known !== undefined && raw.allergens_known !== null) {
+    const flag = raw.allergens_known;
+    if (flag === false || flag === 'false' || flag === 0) {
+      allergensKnown = false;
+    } else if (flag === true || flag === 'true' || flag === 1) {
+      if (!hasValidAllergenArray) {
+        allergensKnown = false;
+      } else {
+        allergensKnown = true;
+      }
+    } else {
+      allergensKnown = false;
+    }
   }
 
   return {
@@ -62,12 +104,12 @@ export function mapDish(raw: any) {
     category: raw.category ? String(raw.category) : null,
     pricePaise: toPaise(Number(raw.price || raw.pricePaise || 0)),
     dietRank,
-    spiceLevel: Number(raw.spice_level !== undefined ? raw.spice_level : (raw.spiceLevel !== undefined ? raw.spiceLevel : 0)),
-    allergens: Array.isArray(raw.allergens) ? raw.allergens.map(String) : [],
-    allergensKnown: raw.allergens_known !== undefined ? Boolean(raw.allergens_known) : true,
-    prepMin: Number(raw.prep_min || raw.prepMin || 20),
+    spiceLevel,
+    allergens,
+    allergensKnown,
+    prepMin: Number(raw.prep_minutes || raw.prepMin || 20),
     rating: raw.rating ? Number(raw.rating) : null,
-    isAvailable: Boolean(raw.is_available !== undefined ? raw.is_available : (raw.isAvailable !== undefined ? raw.isAvailable : true)),
+    isAvailable: Boolean(raw.is_available !== undefined ? raw.is_available : true),
     injectionFlagged: scan.isSuspicious,
   };
 }

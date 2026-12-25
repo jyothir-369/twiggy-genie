@@ -6,6 +6,7 @@ export type ErrorCode =
   | 'OUT_OF_DELIVERY_RANGE'
   | 'DISH_UNAVAILABLE'
   | 'ALLERGEN_VIOLATION'
+  | 'ALLERGEN_UNKNOWN'
   | 'DIET_VIOLATION'
   | 'CART_RESTAURANT_CONFLICT'
   | 'CART_EMPTY'
@@ -18,7 +19,8 @@ export type ErrorCode =
   | 'ACK_REQUIRED'
   | 'ORDER_NOT_CANCELLABLE'
   | 'RATE_LIMITED'
-  | 'SPICE_EXCEEDED';
+  | 'SPICE_EXCEEDED'
+  | 'INTERNAL_ERROR';
 
 export class DomainError extends Error {
   constructor(

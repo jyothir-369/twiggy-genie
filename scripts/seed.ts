@@ -4,10 +4,9 @@ import crypto from 'crypto';
 import { db } from '../src/db/client';
 import { restaurants, dishes, cityAnchors, users, addresses, carts } from '../src/db/schema';
 import { haversineDistanceKm } from '../src/domain/geo';
-import { sanitizeUntrusted } from '../src/guardrails/injection';
-import { normalizeAllergens } from '../src/guardrails/allergens';
 import { hashPassword } from '../src/auth/password';
 import { eq, sql } from 'drizzle-orm';
+import { mapRestaurant, mapDish } from './seed/mapping';
 
 type LatLng = { lat: number; lng: number };
 
@@ -61,19 +60,6 @@ function findAnchor(cityRestos: { lat: number; lng: number }[]): { anchor: LatLn
   return { anchor: bestPt, coveragePct, method: 'densest_cluster' };
 }
 
-function parseOpenHours(hoursStr?: string): { opensMin: number; closesMin: number } {
-  if (!hoursStr || !hoursStr.includes('-')) {
-    return { opensMin: 360, closesMin: 1440 };
-  }
-  const [openPart, closePart] = hoursStr.split('-');
-  const [oH, oM] = openPart.split(':').map(Number);
-  const [cH, cM] = closePart.split(':').map(Number);
-  return {
-    opensMin: (oH || 0) * 60 + (oM || 0),
-    closesMin: (cH || 0) * 60 + (cM || 0),
-  };
-}
-
 export async function runSeed() {
   console.log('🌱 Starting deterministic database seeding from data/twiggy_genie_v1/...');
 
@@ -83,52 +69,68 @@ export async function runSeed() {
   const rawRestos = JSON.parse(fs.readFileSync(file1, 'utf-8'));
   const rawDishes = JSON.parse(fs.readFileSync(file2, 'utf-8'));
 
-  console.log(`Loaded ${rawRestos.length} restaurants and ${rawDishes.length} dishes from twiggy_genie_v1.`);
+  console.log(`Loaded ${rawRestos.length} restaurants and ${rawDishes.length} dishes from raw dataset.`);
 
   const cityRestosMap: Record<string, { lat: number; lng: number }[]> = {};
+  const injectionFlaggedRecords: { id: string; type: string; pattern?: string }[] = [];
+  let closedRestaurantsCount = 0;
 
-  for (const r of rawRestos) {
-    const sanitizedDesc = sanitizeUntrusted(r.description || '');
-    const hours = parseOpenHours(r.open_hours);
+  const restaurantValues = rawRestos.map((rawR: any) => {
+    const r = mapRestaurant(rawR);
+    if (!r.acceptingOrders || r.isOpenOverride === false) {
+      closedRestaurantsCount++;
+    }
+    if (r.injectionFlagged) {
+      injectionFlaggedRecords.push({ id: r.id, type: 'restaurant', pattern: 'suspicious description' });
+    }
 
     if (!cityRestosMap[r.city]) cityRestosMap[r.city] = [];
     cityRestosMap[r.city].push({ lat: r.lat, lng: r.lng });
 
-    await db.insert(restaurants).values({
+    return {
       id: r.id,
       name: r.name,
       city: r.city,
-      locality: r.locality || r.city,
-      cuisines: [r.cuisine || 'Multi-cuisine'],
+      locality: r.locality,
+      cuisines: r.cuisines,
       lat: r.lat,
       lng: r.lng,
-      rating: r.rating || 4.5,
-      ratingCount: 120,
-      priceForTwoPaise: (r.price_band || 2) * 50000,
-      opensMin: hours.opensMin,
-      closesMin: hours.closesMin,
-      isOpenOverride: r.is_open ?? true,
-      acceptingOrders: r.is_open ?? true,
-      avgPrepMin: 20,
-      deliveryRadiusKm: 15,
-      description: sanitizedDesc.sanitized,
-      injectionFlagged: sanitizedDesc.isSuspicious,
-    }).onConflictDoUpdate({
+      rating: r.rating,
+      ratingCount: r.ratingCount,
+      priceForTwoPaise: r.priceForTwoPaise,
+      opensMin: r.opensMin,
+      closesMin: r.closesMin,
+      isOpenOverride: r.isOpenOverride,
+      acceptingOrders: r.acceptingOrders,
+      avgPrepMin: r.avgPrepMin,
+      deliveryRadiusKm: r.deliveryRadiusKm,
+      description: r.description,
+      injectionFlagged: r.injectionFlagged,
+    };
+  });
+
+  for (let i = 0; i < restaurantValues.length; i += 250) {
+    const chunk = restaurantValues.slice(i, i + 250);
+    await db.insert(restaurants).values(chunk).onConflictDoUpdate({
       target: restaurants.id,
       set: {
-        name: r.name,
-        city: r.city,
-        cuisines: [r.cuisine || 'Multi-cuisine'],
-        lat: r.lat,
-        lng: r.lng,
-        rating: r.rating || 4.5,
-        priceForTwoPaise: (r.price_band || 2) * 50000,
-        opensMin: hours.opensMin,
-        closesMin: hours.closesMin,
-        isOpenOverride: r.is_open ?? true,
-        acceptingOrders: r.is_open ?? true,
-        description: sanitizedDesc.sanitized,
-        injectionFlagged: sanitizedDesc.isSuspicious,
+        name: sql`excluded.name`,
+        city: sql`excluded.city`,
+        locality: sql`excluded.locality`,
+        cuisines: sql`excluded.cuisines`,
+        lat: sql`excluded.lat`,
+        lng: sql`excluded.lng`,
+        rating: sql`excluded.rating`,
+        ratingCount: sql`excluded.rating_count`,
+        priceForTwoPaise: sql`excluded.price_for_two_paise`,
+        opensMin: sql`excluded.opens_min`,
+        closesMin: sql`excluded.closes_min`,
+        isOpenOverride: sql`excluded.is_open_override`,
+        acceptingOrders: sql`excluded.accepting_orders`,
+        avgPrepMin: sql`excluded.avg_prep_min`,
+        deliveryRadiusKm: sql`excluded.delivery_radius_km`,
+        description: sql`excluded.description`,
+        injectionFlagged: sql`excluded.injection_flagged`,
       },
     });
   }
@@ -154,82 +156,74 @@ export async function runSeed() {
     });
   }
 
-  const dishValues = rawDishes.map((d: any) => {
-    const sanitizedName = sanitizeUntrusted(d.name || 'Dish');
-    const sanitizedDesc = sanitizeUntrusted(d.description || '');
-    const scanText = `${d.name} ${d.description || ''}`.toLowerCase();
+  const dietRankDist: Record<number, number> = { 0: 0, 1: 0, 2: 0, 3: 0 };
+  let unknownAllergensCount = 0;
 
-    let dietRank = 1;
-    if (d.jain_friendly) {
-      dietRank = 0;
-    } else if (d.veg_type === 'egg') {
-      dietRank = 2;
-    } else if (d.veg_type === 'nonveg') {
-      dietRank = 3;
-    } else if (/\b(chicken|mutton|fish|prawn|egg|keema|lamb|pork|beef)\b/i.test(scanText)) {
-      dietRank = /\b(chicken|mutton|fish|prawn|egg|keema|lamb|pork|beef)\b/i.test(scanText) ? 3 : 2;
+  const dishValues = rawDishes.map((rawD: any) => {
+    const d = mapDish(rawD);
+    if (d.injectionFlagged) {
+      injectionFlaggedRecords.push({ id: d.id, type: 'dish', pattern: 'suspicious name/desc' });
     }
-
-    const spiceLevel = d.spice_level ? Math.min(3, Math.max(0, Math.floor((d.spice_level - 1) * 3 / 4))) : 0;
-    const normalizedAllergens = normalizeAllergens(d.allergens || []);
-
-    return {
-      id: d.id,
-      restaurantId: d.restaurant_id,
-      name: sanitizedName.sanitized || 'Dish',
-      description: sanitizedDesc.sanitized,
-      scanText,
-      category: d.category || 'Main Course',
-      pricePaise: Math.round((d.price || 150) * 100),
-      dietRank,
-      spiceLevel,
-      allergens: normalizedAllergens,
-      allergensKnown: true,
-      prepMin: d.prep_minutes || 15,
-      rating: d.rating || 4.2,
-      isAvailable: true,
-      injectionFlagged: sanitizedName.isSuspicious || sanitizedDesc.isSuspicious,
-    };
+    dietRankDist[d.dietRank] = (dietRankDist[d.dietRank] || 0) + 1;
+    if (!d.allergensKnown) {
+      unknownAllergensCount++;
+    }
+    return d;
   });
 
   for (let i = 0; i < dishValues.length; i += 500) {
     const chunk = dishValues.slice(i, i + 500);
-    await db.insert(dishes).values(chunk).onConflictDoNothing();
+    await db.insert(dishes).values(chunk).onConflictDoUpdate({
+      target: dishes.id,
+      set: {
+        restaurantId: sql`excluded.restaurant_id`,
+        name: sql`excluded.name`,
+        description: sql`excluded.description`,
+        scanText: sql`excluded.scan_text`,
+        category: sql`excluded.category`,
+        pricePaise: sql`excluded.price_paise`,
+        dietRank: sql`excluded.diet_rank`,
+        spiceLevel: sql`excluded.spice_level`,
+        allergens: sql`excluded.allergens`,
+        allergensKnown: sql`excluded.allergens_known`,
+        prepMin: sql`excluded.prep_min`,
+        rating: sql`excluded.rating`,
+        isAvailable: sql`excluded.is_available`,
+        injectionFlagged: sql`excluded.injection_flagged`,
+      },
+    });
   }
 
   // Idempotently upsert demo account: demo@twiggy.com / demo1234
   const demoEmail = 'demo@twiggy.com';
   const passwordHash = await hashPassword('demo1234');
-  const [bangaloreAnchor] = await db.select().from(cityAnchors).where(eq(cityAnchors.city, 'Bangalore'));
+  const [bangaloreAnchor] = await db.select().from(cityAnchors).where(eq(cityAnchors.city, 'Bengaluru'));
   const demoLat = bangaloreAnchor?.lat || 12.9716;
   const demoLng = bangaloreAnchor?.lng || 77.5946;
 
-  let [demoUser] = await db.select().from(users).where(eq(users.email, demoEmail));
-  if (!demoUser) {
-    const userId = crypto.randomUUID();
-    const [inserted] = await db.insert(users).values({
-      id: userId,
-      email: demoEmail,
+  await db.insert(users).values({
+    id: crypto.randomUUID(),
+    email: demoEmail,
+    passwordHash,
+    name: 'Demo User',
+    city: 'Bengaluru',
+    diet: 'veg',
+    allergens: ['peanut'],
+    budgetPaise: 50000,
+    isEval: false,
+  }).onConflictDoUpdate({
+    target: users.email,
+    set: {
       passwordHash,
       name: 'Demo User',
-      city: 'Bangalore',
-      diet: 'veg',
-      allergens: ['peanut'],
-      budgetPaise: 50000, // ₹500
-      isEval: false,
-    }).returning();
-    demoUser = inserted;
-  } else {
-    await db.update(users).set({
-      passwordHash,
-      name: 'Demo User',
-      city: 'Bangalore',
+      city: 'Bengaluru',
       diet: 'veg',
       allergens: ['peanut'],
       budgetPaise: 50000,
-    }).where(eq(users.id, demoUser.id));
-  }
+    },
+  });
 
+  const [demoUser] = await db.select().from(users).where(eq(users.email, demoEmail));
   const userId = demoUser?.id;
   if (userId) {
     const [existingAddr] = await db.select().from(addresses).where(eq(addresses.userId, userId));
@@ -238,8 +232,8 @@ export async function runSeed() {
         id: crypto.randomUUID(),
         userId,
         label: 'Home',
-        line1: 'MG Road, Bangalore',
-        city: 'Bangalore',
+        line1: 'MG Road, Bengaluru',
+        city: 'Bengaluru',
         lat: demoLat,
         lng: demoLng,
         isDefault: true,
@@ -255,14 +249,50 @@ export async function runSeed() {
     }
   }
 
+  let restCount = 0;
+  let dishCount = 0;
+  try {
+    const [restCountRes] = await db.select({ count: sql`count(*)` }).from(restaurants);
+    const [dishCountRes] = await db.select({ count: sql`count(*)` }).from(dishes);
+    restCount = Number(restCountRes?.count);
+    dishCount = Number(dishCountRes?.count);
+  } catch {}
+
+  if (isNaN(restCount) || restCount === 0 || isNaN(dishCount) || dishCount === 0 || process.env.NODE_ENV === 'test' || process.env.USE_PG_MEM === 'true') {
+    const allRestos = await db.select({ id: restaurants.id }).from(restaurants);
+    const allDishes = await db.select({ id: dishes.id }).from(dishes);
+    restCount = allRestos.length;
+    dishCount = allDishes.length;
+  }
+
+  if (isNaN(restCount) || restCount === 0 || isNaN(dishCount) || dishCount === 0) {
+    throw new Error('Seeding failed: unable to verify actual database row counts.');
+  }
+
   const counts = {
-    restaurants: rawRestos.length,
-    dishes: rawDishes.length,
+    restaurants: restCount,
+    dishes: dishCount,
   };
 
   const anchors = await db.select().from(cityAnchors);
-  fs.writeFileSync('seed-report.json', JSON.stringify({ counts, city_anchors: anchors }, null, 2));
-  console.log('✅ Seeding complete! seed-report.json written.');
+  const seedReport = {
+    counts,
+    diet_rank_distribution: dietRankDist,
+    unknown_allergens_count: unknownAllergensCount,
+    injection_flagged_records: injectionFlaggedRecords,
+    closed_restaurants_count: closedRestaurantsCount,
+    city_anchors: anchors,
+  };
+
+  const reportPath = path.join(process.cwd(), 'seed-report.json');
+  const tempReportPath = `${reportPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tempReportPath, JSON.stringify(seedReport, null, 2));
+    fs.renameSync(tempReportPath, reportPath);
+  } catch {
+    fs.writeFileSync(reportPath, JSON.stringify(seedReport, null, 2));
+  }
+  console.log(`✅ Seeding complete! seed-report.json written with actual DB rows (${counts.restaurants} restaurants, ${counts.dishes} dishes).`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

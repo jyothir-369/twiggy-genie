@@ -93,7 +93,7 @@ export const dishes = pgTable('dishes', {
   dietRank: smallint('diet_rank').notNull(),           // 0 jain · 1 veg · 2 egg · 3 non-veg
   spiceLevel: smallint('spice_level').notNull().default(0), // 0–3
   allergens: jsonb('allergens').notNull().default(sql`'[]'::jsonb`), // canonical tokens
-  allergensKnown: boolean('allergens_known').notNull().default(true),
+  allergensKnown: boolean('allergens_known').notNull().default(false),
   prepMin: smallint('prep_min').notNull().default(20),
   rating: real('rating'),
   isAvailable: boolean('is_available').notNull().default(true),
@@ -200,3 +200,15 @@ export const toolAuditLog = pgTable('tool_audit_log', {
   latencyMs: integer('latency_ms'),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 }, t => ({ userIdx: index('audit_user_idx').on(t.userId, t.at) }));
+
+export const gateTransitions = pgTable('gate_transitions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  threadId: uuid('thread_id').notNull().references(() => chatThreads.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  executionId: text('execution_id').notNull(),
+  previewId: text('preview_id'),
+  cartHash: text('cart_hash'),
+  fromStage: text('from_stage').notNull(),
+  toStage: text('to_stage').notNull(),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+}, t => ({ threadIdx: index('gate_trans_thread_idx').on(t.threadId, t.at) }));

@@ -10,3 +10,25 @@ tsconfig.tsbuildinfo
 .superagent/
 .codebridge/
 *.log
+
+# Local environment backups
+.env.backup*
+.env.*.backup*
+
+# Temporary files
+*.tmp
+
+# Source/config backup artifacts
+*.bak
+*.backup
+*.backup-*
+
+# Locally installed Claude skills
+.claude/skills/
+
+# Markdown files (except CLAUDE.md, README.md, and project completion reports)
+*.md
+!CLAUDE.md
+!README.md
+!FINAL_PHASE1_COMPLETION_REPORT.md
+!report.md
