@@ -70,7 +70,7 @@ export async function POST(req: Request) {
         userProfile: user,
       });
     } catch (err: any) {
-      console.error('runAgentTurn error caught:', { code: err?.code || 'ERROR' });
+      console.error('runAgentTurn error caught:', { code: err?.code || 'ERROR', message: err?.message, stack: err?.stack });
       if (err instanceof DomainError && err.code === 'NOT_FOUND') {
         return NextResponse.json({ error: { code: 'NOT_FOUND', message: err.message } }, { status: 404 });
       }

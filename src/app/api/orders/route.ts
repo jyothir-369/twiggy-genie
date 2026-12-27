@@ -23,7 +23,7 @@ export async function POST(req: Request) {
   let user: any = null;
   let body: any = {};
   try {
-    user = await resolveUserFromRequest(req).catch(() => null);
+    user = await resolveUserFromRequest(req);
     body = await req.json().catch(() => ({}));
     const confirmationId = body.confirmationId || body.confirmation_id;
     const acknowledged = body.acknowledged;

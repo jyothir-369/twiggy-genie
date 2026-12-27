@@ -53,8 +53,8 @@ describe('Phase 2, Batch 1: Final Race Verification & Integrity Suite', () => {
     ]).onConflictDoNothing();
 
     await db.insert(dishes).values([
-      { id: dish1Id, restaurantId: rest1Id, name: 'Paneer Tikka', pricePaise: 25000, dietRank: 1, scanText: 'paneer tikka', isAvailable: true, allergens: [] },
-      { id: dish2Id, restaurantId: rest2Id, name: 'Veg Biryani', pricePaise: 30000, dietRank: 1, scanText: 'veg biryani', isAvailable: true, allergens: [] },
+      { id: dish1Id, restaurantId: rest1Id, name: 'Paneer Tikka', pricePaise: 25000, dietRank: 1, scanText: 'paneer tikka', isAvailable: true, allergens: [], allergensKnown: true },
+      { id: dish2Id, restaurantId: rest2Id, name: 'Veg Biryani', pricePaise: 30000, dietRank: 1, scanText: 'veg biryani', isAvailable: true, allergens: [], allergensKnown: true },
     ]).onConflictDoNothing();
   });
 

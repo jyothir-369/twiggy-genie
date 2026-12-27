@@ -66,7 +66,7 @@ export async function connectTools(token: string, gate: Gate, executionId?: stri
         const callKey = `${t.name}:${JSON.stringify(args || {})}`;
         const count = (toolCallTracker.get(callKey) || 0) + 1;
         toolCallTracker.set(callKey, count);
-        if (count >= 3) {
+        if (count >= 2) {
           const durationMs = Date.now() - start;
           console.log('[DIAGNOSTIC]', JSON.stringify({
             event: 'mcp_tool_execution',
@@ -79,7 +79,7 @@ export async function connectTools(token: string, gate: Gate, executionId?: stri
           const errObj = {
             error: {
               code: 'REDUNDANT_TOOL_CALL',
-              message: `Tool ${t.name} has been called with identical arguments 3 times. Please conclude your search and respond to the user with the available findings.`,
+              message: `Tool ${t.name} has been called with identical arguments multiple times. Please conclude your search and respond to the user with the available findings.`,
               hint: 'Summarize current findings without making further redundant tool calls.',
             },
           };

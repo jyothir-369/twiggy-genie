@@ -20,6 +20,7 @@ export type ErrorCode =
   | 'ORDER_NOT_CANCELLABLE'
   | 'RATE_LIMITED'
   | 'SPICE_EXCEEDED'
+  | 'PRICE_EXCEEDED'
   | 'INTERNAL_ERROR';
 
 export class DomainError extends Error {

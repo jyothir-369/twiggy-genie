@@ -9,7 +9,7 @@ export async function POST(req: Request) {
   let user: any = null;
   let body: any = {};
   try {
-    user = await resolveUserFromRequest(req).catch(() => null);
+    user = await resolveUserFromRequest(req);
     body = await req.json().catch(() => ({}));
     const preview = await previewOrderService(user.id, body.addressId, body.extraConstraints);
     const latency = Date.now() - start;

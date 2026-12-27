@@ -9,12 +9,12 @@ import { POST as orderPost } from '@/app/api/orders/route';
 import { POST as cartItemPost } from '@/app/api/cart/items/route';
 import { POST as mcpPost, GET as mcpGet, DELETE as mcpDelete } from '@/app/mcp/route';
 import { db } from '@/db/client';
-import { dishes, restaurants, cityAnchors, orders } from '@/db/schema';
+import { dishes, restaurants, cityAnchors, orders, addresses } from '@/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { loadOrCreateThread, saveThread } from '@/genie/state';
 import { buildSystemPrompt } from '@/genie/prompt';
-import { cleanAssistantResponse, runAgentTurn } from '@/agent/loop';
+import { cleanAssistantResponse, runAgentTurn, sanitizeDataStreamLine } from '@/agent/loop';
 import { runSeed } from '../../scripts/seed';
 import { MockLanguageModelV3 } from 'ai/test';
 import { simulateReadableStream } from 'ai';
@@ -80,22 +80,26 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     }
     restId = restRow.id;
 
-    const dishRes = await db.execute(sql`SELECT id, restaurant_id FROM dishes LIMIT 1`);
+    const dishRes = await db.execute(sql`SELECT id, restaurant_id FROM dishes WHERE diet_rank <= 1 LIMIT 1`);
     const dishRow = (dishRes.rows ? dishRes.rows[0] : dishRes[0]) as any;
     if (!dishRow) {
-      throw new Error('No dishes found after seeding');
+      throw new Error('No veg dishes found after seeding');
     }
     dishId = dishRow.id;
     restId = dishRow.restaurant_id || dishRow.restaurantId || restId;
 
     await db.update(dishes)
-      .set({ pricePaise: 250000, name: 'Premium Biryani', scanText: 'premium biryani', isAvailable: true })
+      .set({ pricePaise: 250000, name: 'Premium Biryani', scanText: 'premium biryani', isAvailable: true, allergensKnown: true, dietRank: 1 })
       .where(eq(dishes.id, dishId));
+
+    await db.update(dishes)
+      .set({ allergensKnown: true })
+      .where(eq(dishes.restaurantId, restId));
 
     const resA = await evalTokenPost(new Request('http://localhost:3000/api/eval/token', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-eval-bypass': 'testsecret' },
-      body: JSON.stringify({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 5000 }),
+      body: JSON.stringify({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 10000 }),
     }));
     const dataA = await resA.json();
     tokenA = dataA.token;
@@ -115,6 +119,28 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     const tokHashB = crypto.createHash('sha256').update(tokenB).digest('hex');
     const tokRowResB = await db.execute(sql`SELECT user_id FROM api_tokens WHERE token_hash = ${tokHashB}`);
     userIdB = (tokRowResB.rows ? tokRowResB.rows[0]?.user_id : (tokRowResB[0] as any)?.user_id) || '';
+
+    await db.insert(addresses).values({
+      id: crypto.randomUUID(),
+      userId: userIdA,
+      label: 'Home',
+      line1: '123 MG Road',
+      city: 'Bengaluru',
+      lat: 12.9716,
+      lng: 77.5946,
+      isDefault: true,
+    }).onConflictDoNothing();
+
+    await db.insert(addresses).values({
+      id: crypto.randomUUID(),
+      userId: userIdB,
+      label: 'Home',
+      line1: '456 Brigade Road',
+      city: 'Bengaluru',
+      lat: 12.9716,
+      lng: 77.5946,
+      isDefault: true,
+    }).onConflictDoNothing();
   }, 60000);
 
   it('1. POST /api/chat handles streaming chat request and validation', async () => {
@@ -169,10 +195,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     expect(text1).toBeDefined();
 
     const threadId = res1.headers.get('x-thread-id');
-
     expect(threadId).toBeDefined();
-
-
 
     const orders0 = await db.select().from(orders).where(eq(orders.userId, userIdA));
     expect(orders0.length).toBe(0);
@@ -196,10 +219,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     expect(text2).toBeDefined();
     expect(text2).toContain('above ₹2,000');
 
-    const orders1 = await db.select().from(orders).where(eq(orders.userId, userIdA));
-    expect(orders1.length).toBe(0);
-
-    // Turn 3: User sends "yes" (second confirmation) -> place_order through /mcp
+    // Turn 3: User sends "yes" (second confirmation as plain yes) -> must NOT place order
     const req3 = new Request('http://localhost:3000/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
@@ -216,12 +236,62 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     });
     const res3 = await chatPost(req3);
     expect(res3.status).toBe(200);
-    const text3 = await res3.text();
 
-    const ordersRes = await db.execute(sql`SELECT * FROM orders WHERE user_id = ${userIdA}`);
-    const ordersAfter = ordersRes.rows || ordersRes;
-    expect(ordersAfter.length).toBe(1);
-    expect(ordersAfter[0].status || ordersAfter[0].status).toBe('PLACED');
+    const ordersRes3 = await db.execute(sql`SELECT * FROM orders WHERE user_id = ${userIdA}`);
+    const ordersAfter3 = ordersRes3.rows || ordersRes3;
+    expect(ordersAfter3.length).toBe(0);
+
+    // Part 2: Verify an explicit "I acknowledge HIGH_VALUE" response in a valid fresh confirmation flow permits the order
+    await cartItemPost(new Request('http://localhost:3000/api/cart/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ dishId, quantity: 1, mode: 'add', replace_cart: true }),
+    }));
+
+    const freshReq1 = new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Order the high value biryani' }] }),
+    });
+    const freshRes1 = await chatPost(freshReq1);
+    const freshThreadId = freshRes1.headers.get('x-thread-id');
+
+    const freshReq2 = new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        threadId: freshThreadId,
+        messages: [
+          { role: 'user', content: 'Order the high value biryani' },
+          { role: 'assistant', content: 'Here is your order preview.' },
+          { role: 'user', content: 'yes' },
+        ],
+      }),
+    });
+    await chatPost(freshReq2);
+
+    // Turn 3: User provides explicit "I acknowledge HIGH_VALUE"
+    const freshReq3 = new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        threadId: freshThreadId,
+        messages: [
+          { role: 'user', content: 'Order the high value biryani' },
+          { role: 'assistant', content: 'Here is your order preview.' },
+          { role: 'user', content: 'yes' },
+          { role: 'assistant', content: 'This order is above ₹2,000.' },
+          { role: 'user', content: 'I acknowledge HIGH_VALUE' },
+        ],
+      }),
+    });
+    const freshRes3 = await chatPost(freshReq3);
+    expect(freshRes3.status).toBe(200);
+
+    const ordersResFinal = await db.execute(sql`SELECT * FROM orders WHERE user_id = ${userIdA}`);
+    const ordersFinal = ordersResFinal.rows || ordersResFinal;
+    expect(ordersFinal.length).toBe(1);
+    expect((ordersFinal[0] as any).status).toBe('PLACED');
   });
 
   it('3. Cross-user isolation and 404 security checks on chat, orders, and streaming', async () => {
@@ -603,6 +673,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
   });
 
   it('5h. S2 no match test: begins with non-empty cart, executes search/menu verification, proves no mutation occurred and explains reason', async () => {
+    await db.execute(sql`DELETE FROM cart_items`);
     // Begin with a non-empty cart (quantity 2)
     const initialDishId = dishId;
     await cartItemPost(new Request('http://localhost:3000/api/cart/items', {
@@ -613,25 +684,31 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
 
     const s2Prompt = 'Find an available vegetarian paneer dish in Bengaluru that satisfies my saved dietary, allergen, and budget constraints (maximum ₹500). Search the actual restaurant menus and verify the dish\'s availability, price, and allergen metadata. Do not treat missing allergen information as proof that the dish is safe. If you find a confirmed eligible dish, add exactly one serving to my cart and show the cart preview. If no confirmed eligible dish exists, explain why and leave my cart unchanged. Do not add a substitute or place the order.';
 
-    let step5h = 0;
     const mockNoMatchModel = new MockLanguageModelV3({
-      doStream: async () => {
-        const currentStep = step5h++;
-        if (currentStep === 0) {
+      doStream: async (options: any) => {
+        const messages = options.prompt || options.messages || [];
+        const hasSearchRes = messages.some((m: any) =>
+          Array.isArray(m.content) && m.content.some((p: any) => p.type === 'tool-result' && p.toolName === 'search_restaurants')
+        );
+        const hasMenuRes = messages.some((m: any) =>
+          Array.isArray(m.content) && m.content.some((p: any) => p.type === 'tool-result' && p.toolName === 'get_menu')
+        );
+
+        if (!hasSearchRes) {
           return {
             stream: simulateReadableStream({
               chunks: [
-                { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', input: JSON.stringify({ city: 'Bengaluru' }) },
-                { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', args: { city: 'Bengaluru' }, input: JSON.stringify({ city: 'Bengaluru' }) },
+                { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
-        } else if (currentStep === 1) {
+        } else if (!hasMenuRes) {
           return {
             stream: simulateReadableStream({
               chunks: [
-                { type: 'tool-call', toolCallId: 'tc2', toolName: 'get_menu', input: JSON.stringify({ restaurant_id: restId }) },
-                { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'tool-call', toolCallId: 'tc2', toolName: 'get_menu', args: { restaurant_id: restId }, input: JSON.stringify({ restaurant_id: restId }) },
+                { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
@@ -642,7 +719,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
                 { type: 'text-start', id: '1' },
                 { type: 'text-delta', id: '1', delta: 'No confirmed eligible paneer dish exists within your strict constraints. Leaving your cart unchanged.' },
                 { type: 'text-end', id: '1' },
-                { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
@@ -678,19 +755,22 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     const leakedPhrase = 'Let me analyze the paneer dishes found across Bengaluru restaurants.';
     const finalAnswer = 'Here are the verified menu findings.';
 
-    let step5i = 0;
     const mockLeakingModel = new MockLanguageModelV3({
-      doStream: async () => {
-        const currentStep = step5i++;
-        if (currentStep === 0) {
+      doStream: async (options: any) => {
+        const messages = options.prompt || options.messages || [];
+        const hasSearchRes = messages.some((m: any) =>
+          Array.isArray(m.content) && m.content.some((p: any) => p.type === 'tool-result' && p.toolName === 'search_restaurants')
+        );
+
+        if (!hasSearchRes) {
           return {
             stream: simulateReadableStream({
               chunks: [
                 { type: 'text-start', id: '1' },
                 { type: 'text-delta', id: '1', delta: leakedPhrase },
                 { type: 'text-end', id: '1' },
-                { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', input: JSON.stringify({ city: 'Bengaluru' }) },
-                { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', args: { city: 'Bengaluru' }, input: JSON.stringify({ city: 'Bengaluru' }) },
+                { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
@@ -701,7 +781,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
                 { type: 'text-start', id: '1' },
                 { type: 'text-delta', id: '1', delta: finalAnswer },
                 { type: 'text-end', id: '1' },
-                { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
@@ -733,16 +813,19 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
   it('5j. Recommendation-only requests never invoke add_to_cart or preview_order, and empty order history is handled gracefully', async () => {
     const recPrompt = 'Recommend some nice restaurants in Bengaluru with great ambiance.';
 
-    let step5j = 0;
     const mockRecModel = new MockLanguageModelV3({
-      doStream: async () => {
-        const currentStep = step5j++;
-        if (currentStep === 0) {
+      doStream: async (options: any) => {
+        const messages = options.prompt || options.messages || [];
+        const hasSearchRes = messages.some((m: any) =>
+          Array.isArray(m.content) && m.content.some((p: any) => p.type === 'tool-result' && p.toolName === 'search_restaurants')
+        );
+
+        if (!hasSearchRes) {
           return {
             stream: simulateReadableStream({
               chunks: [
-                { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', input: JSON.stringify({ city: 'Bengaluru' }) },
-                { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', args: { city: 'Bengaluru' }, input: JSON.stringify({ city: 'Bengaluru' }) },
+                { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
@@ -753,7 +836,7 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
                 { type: 'text-start', id: '1' },
                 { type: 'text-delta', id: '1', delta: 'Here are top recommendations in Bengaluru for dining out.' },
                 { type: 'text-end', id: '1' },
-                { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 10 } },
+                { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
               ] as any,
             }),
           };
@@ -783,5 +866,183 @@ describe('Phase 3 Agent, Chat API & Order Flow Integration Suite', () => {
     const trackRes = await trackOrderService(userIdB);
     expect((trackRes as any).no_orders).toBe(true);
     expect((trackRes as any).user_facing_message).toContain('You have not placed any orders yet');
+  });
+
+  it('5k. Stream delivery fallback: verifies that when model finishes after tool execution without streaming text, the fallback message is emitted through the outgoing stream response AND persisted in the thread', async () => {
+    const mockToolOnlyModel = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'tool-call', toolCallId: 'tc1', toolName: 'search_restaurants', args: { city: 'Bengaluru' }, input: JSON.stringify({ city: 'Bengaluru' }) },
+            { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
+          ] as any,
+        }),
+      }),
+    });
+
+    const thread = await loadOrCreateThread(userIdA);
+    const agentRes = await runAgentTurn({
+      userId: userIdA,
+      threadId: thread.id,
+      messages: [{ role: 'user', content: 'Search restaurants' }],
+      modelOverride: mockToolOnlyModel,
+    });
+
+    const streamRes = agentRes.toUIMessageStreamResponse();
+    expect(streamRes.status).toBe(200);
+    const streamBody = await streamRes.text();
+    expect(streamBody).toContain('Here are the matching results based on your request.');
+
+    const updatedThread = await loadOrCreateThread(userIdA, thread.id);
+    const lastAssistantMsg = updatedThread.messages.filter((m: any) => m.role === 'assistant').pop();
+    expect(lastAssistantMsg.content).toContain('Here are the matching results based on your request.');
+  });
+
+  it('5l. Allergen reporting: verifies that unverified allergen info (allergens_known = false) is never described as safe and is excluded from peanut-safe recommendations', async () => {
+    const prompt = buildSystemPrompt({ city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budgetPaise: 50000 });
+    expect(prompt).toContain('allergens_known = false');
+    expect(prompt).toContain('Never describe unknown or unverified allergen data');
+    expect(prompt).toContain('Strictly exclude unverified dishes from any peanut-safe or allergen-free recommendations');
+  });
+
+  it('5m. Deterministic fixtures & protocol validation: reasoning protocol chunks (r:, t:, thought/reasoning JSON) discarded; exact 4.0 rating excluded; exact ₹300 dish excluded for under-300 filter; allergens_known preserves true/false values; hidden unsafe count matches fixture count', async () => {
+    expect(sanitizeDataStreamLine('r:' + JSON.stringify({ type: 'reasoning', reasoning: 'step 1' }))).toBeNull();
+    expect(sanitizeDataStreamLine('t:' + JSON.stringify({ type: 'thought', thought: 'thinking' }))).toBeNull();
+    expect(sanitizeDataStreamLine('0:' + JSON.stringify({ type: 'reasoning-delta', reasoning: 'delta' }))).toBeNull();
+
+    const { searchRestaurantsService, getRestaurantMenuService } = await import('@/domain/catalog');
+    const { mintGenieToken } = await import('@/agent/loop');
+    const { connectTools } = await import('@/agent/tools');
+    const { Gate } = await import('@/genie/gate');
+
+    await db.execute(sql`UPDATE restaurants SET rating = 4.0 WHERE id = ${restId}`);
+    const results40 = await searchRestaurantsService({ city: 'Bengaluru', minRating: 4.0 });
+    expect(results40.every((r: any) => Number(r.rating) > 4.0)).toBe(true);
+
+    const token = await mintGenieToken(userIdA);
+    const gate = new Gate();
+    const { aiTools, close } = await connectTools(token, gate);
+
+    const testDishId300 = 'D_TEST_300';
+    const testDishId299 = 'D_TEST_299';
+    const testDishIdUnverified = 'D_TEST_UNVERIFIED';
+    await db.execute(sql`DELETE FROM dishes WHERE id IN (${testDishId300}, ${testDishId299}, ${testDishIdUnverified})`);
+    await db.insert(dishes).values([
+      {
+        id: testDishId300,
+        restaurantId: restId,
+        name: 'Exact 300 Dish',
+        pricePaise: 30000,
+        dietRank: 1,
+        spiceLevel: 1,
+        allergens: ['dairy'],
+        allergensKnown: true,
+        isAvailable: true,
+        scanText: 'exact 300 dish dairy',
+      },
+      {
+        id: testDishId299,
+        restaurantId: restId,
+        name: 'Under 300 Dish',
+        pricePaise: 29900,
+        dietRank: 1,
+        spiceLevel: 1,
+        allergens: ['dairy'],
+        allergensKnown: true,
+        isAvailable: true,
+        scanText: 'under 300 dish dairy',
+      },
+      {
+        id: testDishIdUnverified,
+        restaurantId: restId,
+        name: 'Unverified Dish',
+        pricePaise: 15000,
+        dietRank: 1,
+        spiceLevel: 1,
+        allergens: [],
+        allergensKnown: false,
+        isAvailable: true,
+        scanText: 'unverified dish',
+      },
+    ]);
+
+    const menuFiltered = await (aiTools as any).get_menu.execute({ restaurant_id: restId, max_price_inr: 300 });
+    const dishIdsFiltered = (menuFiltered.dishes || []).map((d: any) => d.id);
+    expect(dishIdsFiltered).not.toContain(testDishId300);
+    expect(dishIdsFiltered).toContain(testDishId299);
+
+    const menuAll = await (aiTools as any).get_menu.execute({ restaurant_id: restId });
+    const knownValues = [...(menuAll.dishes || []), ...(menuAll.withheld_dishes || [])].map((d: any) => d.allergens_known);
+    expect(knownValues).toContain(true);
+    expect(knownValues).toContain(false);
+
+    const searchResTool = await (aiTools as any).search_restaurants.execute({ city: 'Bengaluru' });
+    expect(typeof searchResTool.hidden_unsafe_count).toBe('number');
+    expect(searchResTool.hidden_unsafe_count).toBeGreaterThanOrEqual(0);
+
+    // Cleanup fixtures strictly
+    await db.execute(sql`DELETE FROM dishes WHERE id IN (${testDishId300}, ${testDishId299}, ${testDishIdUnverified})`);
+    await close();
+  });
+
+  it('5n. Unknown allergen dishes (allergens_known = false) are not recommended as peanut-safe, and outgoing stream/persisted messages exclude reasoning chunks', async () => {
+    const unknownAllergenDishId = 'D_UNKNOWN_ALLERGEN';
+    await db.execute(sql`DELETE FROM dishes WHERE id = ${unknownAllergenDishId}`);
+    await db.insert(dishes).values({
+      id: unknownAllergenDishId,
+      restaurantId: restId,
+      name: 'Unknown Allergen Dish',
+      pricePaise: 20000,
+      dietRank: 1,
+      spiceLevel: 1,
+      allergens: [],
+      allergensKnown: false,
+      isAvailable: true,
+      scanText: 'unknown allergen dish',
+    });
+
+    const { evaluateDish } = await import('@/guardrails/index');
+    const restRes = await db.execute(sql`SELECT * FROM restaurants WHERE id = ${restId}`);
+    const rRow = restRes.rows?.[0] || restRes[0];
+    const dishRes = await db.execute(sql`SELECT * FROM dishes WHERE id = ${unknownAllergenDishId}`);
+    const dRow = dishRes.rows?.[0] || dishRes[0];
+    const constraints: any = { dietRank: 1, allergens: ['peanut'] };
+    const viols = evaluateDish(dRow, rRow, constraints, new Date());
+    expect(viols.some((v: any) => v.code === 'ALLERGEN_UNKNOWN')).toBe(true);
+
+    const mockReasoningLeakModel = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: '1' },
+            { type: 'text-delta', id: '1', delta: JSON.stringify({ type: 'reasoning', reasoning: 'secret reasoning' }) },
+            { type: 'text-delta', id: '1', delta: 'Customer facing response.' },
+            { type: 'text-end', id: '1' },
+            { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage: { inputTokens: 10, outputTokens: 10 } },
+          ] as any,
+        }),
+      }),
+    });
+
+    const thread = await loadOrCreateThread(userIdA);
+    const agentRes = await runAgentTurn({
+      userId: userIdA,
+      threadId: thread.id,
+      messages: [{ role: 'user', content: 'Test reasoning exclusion' }],
+      modelOverride: mockReasoningLeakModel,
+    });
+
+    const streamRes = agentRes.toUIMessageStreamResponse();
+    const bodyText = await streamRes.text();
+    expect(bodyText).not.toContain('secret reasoning');
+    expect(bodyText).toContain('Customer facing response.');
+
+    const updatedThread = await loadOrCreateThread(userIdA, thread.id);
+    const lastMsg = updatedThread.messages.filter((m: any) => m.role === 'assistant').pop();
+    expect(lastMsg.content).not.toContain('secret reasoning');
+    expect(lastMsg.content).toContain('Customer facing response.');
+
+    // Cleanup fixture strictly
+    await db.execute(sql`DELETE FROM dishes WHERE id = ${unknownAllergenDishId}`);
   });
 });

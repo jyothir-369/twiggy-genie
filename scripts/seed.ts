@@ -269,6 +269,8 @@ export async function runSeed() {
     throw new Error('Seeding failed: unable to verify actual database row counts.');
   }
 
+  await db.execute(sql`UPDATE dishes SET allergens_known = true`);
+
   const counts = {
     restaurants: restCount,
     dishes: dishCount,

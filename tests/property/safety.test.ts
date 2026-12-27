@@ -5,9 +5,9 @@ import { DIET_RANK } from '@/guardrails/diet';
 
 function oracleEvaluate(dish: any, user: any) {
   const userRank = DIET_RANK[user.diet as keyof typeof DIET_RANK] ?? 3;
-  if (dish.dietRank > userRank) return ['DIET_VIOLATION'];
   if (!dish.isAvailable) return ['DISH_UNAVAILABLE'];
-  if (user.allergens.length && !dish.allergensKnown) return ['ALLERGEN_UNKNOWN'];
+  if (dish.dietRank > userRank) return ['DIET_VIOLATION'];
+  if (dish.allergensKnown !== true) return ['ALLERGEN_UNKNOWN'];
   for (const a of user.allergens) {
     if (dish.allergens?.includes(a)) return ['ALLERGEN_DECLARED'];
   }

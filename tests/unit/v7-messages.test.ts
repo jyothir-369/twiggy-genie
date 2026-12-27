@@ -219,7 +219,8 @@ describe('AI SDK v7 Message & Tool Part Compatibility', () => {
     expect(res1.isError).toBeFalsy();
 
     const res2 = await searchTool.execute({ city: 'Bengaluru' });
-    expect(res2.isError).toBeFalsy();
+    expect(res2.isError).toBe(true);
+    expect(res2.error.code).toBe('REDUNDANT_TOOL_CALL');
 
     const res3 = await searchTool.execute({ city: 'Bengaluru' });
     expect(res3.isError).toBe(true);

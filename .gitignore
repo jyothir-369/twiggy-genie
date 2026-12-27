@@ -26,9 +26,23 @@ tsconfig.tsbuildinfo
 # Locally installed Claude skills
 .claude/skills/
 
-# Markdown files (except CLAUDE.md, README.md, and project completion reports)
-*.md
-!CLAUDE.md
-!README.md
-!FINAL_PHASE1_COMPLETION_REPORT.md
-!report.md
+# Local Neon metadata
+/.neon
+# Temporary high-value diagnostic scripts and output
+/evals/diagnose-high-value.ts
+/evals/diagnose-high-value-eligibility.ts
+/evals/diagnose-high-value-types.ts
+/evals/run-high-value-diagnostic.ts
+/evals/results/high-value-diagnostic.json
+# Internal or outdated working reports
+/CLAUDE.md
+/FINAL_PHASE1_COMPLETION_REPORT.md
+/report.md
+
+# Timestamped backup files
+*.bak-*
+
+# Generated evaluation and seed reports
+/evals/results/latest.json
+/evals/results/eval-subset-report.json
+/seed-report.json

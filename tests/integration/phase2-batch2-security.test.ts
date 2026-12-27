@@ -156,13 +156,18 @@ describe('Phase 2, Batch 2: Security, Guardrails & Audit Integrity Suite', () =>
   it('8. Invokes actual REST order placement route for none, explicit, and two_step, verifying persisted ackMode in tool_audit_log', async () => {
     const rawToken = 'sk-test-' + crypto.randomUUID();
     const tokenHash = hashApiToken(rawToken);
-    await db.insert(apiTokens).values({
-      id: crypto.randomUUID(),
-      userId,
-      tokenHash,
-      kind: 'mcp',
-      expiresAt: new Date(Date.now() + 86400000),
-    }).onConflictDoNothing();
+    console.log('test 8 rawToken:', rawToken, 'tokenHash:', tokenHash);
+    try {
+      await db.insert(apiTokens).values({
+        id: crypto.randomUUID(),
+        userId,
+        tokenHash,
+        kind: 'mcp',
+        expiresAt: new Date(Date.now() + 86400000),
+      });
+    } catch (err) {
+      console.log('apiTokens insert error:', err);
+    }
 
     const restId = `r_rest_${userId}`;
     const dishId = `d_rest_${userId}`;
@@ -188,6 +193,7 @@ describe('Phase 2, Batch 2: Security, Guardrails & Audit Integrity Suite', () =>
       spiceLevel: 1,
       scanText: 'test dish',
       isAvailable: true,
+      allergensKnown: true,
     }).onConflictDoNothing();
 
     await db.insert(addresses).values({
@@ -326,6 +332,7 @@ describe('Phase 2, Batch 2: Security, Guardrails & Audit Integrity Suite', () =>
       spiceLevel: 1,
       scanText: 'mut dish',
       isAvailable: true,
+      allergensKnown: true,
     }).onConflictDoNothing();
 
     const authHeaders = {

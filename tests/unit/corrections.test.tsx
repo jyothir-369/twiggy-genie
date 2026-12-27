@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import { CartPanel } from '@/components/CartPanel';
 import { PreviewCard } from '@/components/PreviewCard';
+import RestaurantsPage from '@/app/restaurants/page';
+import { Gate } from '@/genie/gate';
+import { getCoordinatesForCity } from '@/domain/geo';
 
-describe('Phase 3 Batch 3 Corrections Regression Suite', () => {
+describe('Phase 3 Batch 3 & Final Independent Review Corrections Regression Suite', () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
@@ -138,5 +141,61 @@ describe('Phase 3 Batch 3 Corrections Regression Suite', () => {
     expect(newConfirmButton.hasAttribute('disabled')).toBe(false);
 
     vi.useRealTimers();
+  });
+
+  it('3. Gate high-value acknowledgement parser: positive, negation, refusal, uncertainty, conditional, and unrelated text tests', () => {
+    // Helper to test awaiting_ack transition with specific user turns
+    const testAck = (text: string, shouldGrant: boolean) => {
+      const gate = new Gate();
+      gate.afterCall('preview_order', {}, {
+        isError: false,
+        structuredContent: {
+          confirmation_id: 'cnf_test',
+          total_inr: 3000,
+          requires_acks: ['HIGH_VALUE'],
+        },
+      });
+      gate.onUserTurn('yes');
+      expect(gate.state.stage).toBe('awaiting_ack');
+
+      gate.onUserTurn(text);
+      if (shouldGrant) {
+        expect(gate.state.stage).toBe('granted');
+        expect(gate.state.grantedAcks).toContain('HIGH_VALUE');
+      } else {
+        expect(gate.state.stage).toBe('none');
+      }
+    };
+
+    // 1. Plain confirmations at awaiting_ack stage must NOT grant HIGH_VALUE
+    testAck('yes', false);
+    testAck('go ahead', false);
+    testAck('sure', false);
+    testAck('do it', false);
+
+    // 2. Explicit acknowledgement phrases (should grant)
+    testAck('yes, I acknowledge HIGH_VALUE', true);
+    testAck('I acknowledge HIGH_VALUE', true);
+
+    // 3. Negation (should reject)
+    testAck('I do not acknowledge HIGH_VALUE', false);
+    testAck('no', false);
+    testAck('cancel', false);
+
+    // 4. Refusal / Rejection (should reject)
+    testAck('I refuse to acknowledge', false);
+    testAck('reject', false);
+
+    // 5. Uncertainty / Hedging (should reject)
+    testAck('maybe I acknowledge', false);
+    testAck('not sure about HIGH_VALUE', false);
+
+    // 6. Conditional acknowledgement (should reject)
+    testAck('yes, if you can deliver fast', false);
+    testAck('acknowledge unless total changes', false);
+
+    // 7. Unrelated text / arbitrary sentences containing "acknowledge" (should reject)
+    testAck('I acknowledge the weather is nice', false);
+    testAck('Can you acknowledge this message?', false);
   });
 });

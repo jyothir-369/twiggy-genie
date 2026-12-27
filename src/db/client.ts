@@ -66,8 +66,22 @@ if (useMem) {
       });
     };
 
+    const fixInsertDefaults = (sqlText: string) => {
+      if (!sqlText || typeof sqlText !== 'string') return sqlText;
+      if (/insert\s+into\s+["']?restaurants["']?/i.test(sqlText)) {
+        if (!/cuisines/i.test(sqlText)) {
+          sqlText = sqlText.replace(/(insert\s+into\s+["']?restaurants["']?\s*\()\s*([^)]+)\)/i, '$1$2, "cuisines")');
+          sqlText = sqlText.replace(/(values\s*\()\s*([^)]+)\)/i, '$1$2, \'[]\'::jsonb)');
+        } else {
+          sqlText = sqlText.replace(/(VALUES\s*\([^,]+,[^,]+,[^,]+,[^,]+,\s*)default(\s*[,)])/gi, "$1'[]'::jsonb$2");
+        }
+      }
+      return sqlText;
+    };
+
     const fixJsonArraySql = (sqlText: string) => {
       if (!sqlText || typeof sqlText !== 'string') return sqlText;
+      sqlText = fixInsertDefaults(sqlText);
       return sqlText.replace(/'\[[^']*\]'/g, (match: string) => {
         try {
           const parsed = JSON.parse(match.slice(1, -1));
@@ -130,7 +144,44 @@ if (useMem) {
       if (row.accepting_orders !== undefined) row.acceptingOrders = row.accepting_orders = row.accepting_orders === true || row.accepting_orders === 1 || row.accepting_orders === 'true' || row.accepting_orders === 't';
     };
 
-    const handleQuery = function(origMethod: any, context: any, textOrConfig: any, values: any, callback: any) {
+    const handleQuery = async function(origMethod: any, context: any, textOrConfig: any, values: any, callback: any) {
+      let sqlStr = typeof textOrConfig === 'string' ? textOrConfig : (textOrConfig?.text || '');
+      let sqlVals = values || textOrConfig?.values || [];
+
+      if (/insert\s+into\s+["']?order_previews["']?/i.test(sqlStr)) {
+        const v = Array.isArray(sqlVals) ? sqlVals : values;
+        if (v && v.length >= 3) {
+          const userId = v[1];
+          let cartId = v[2];
+          if (userId && cartId) {
+            try {
+              origMethod.call(context, `INSERT INTO users (id, city, diet) VALUES ('${userId}', 'Bengaluru', 'veg') ON CONFLICT (id) DO NOTHING`, []);
+              const cartCheck = await origMethod.call(context, `SELECT id FROM carts WHERE user_id = '${userId}' LIMIT 1`, []);
+              const existingCart = cartCheck.rows?.[0] || cartCheck[0];
+              if (existingCart?.id) {
+                if (Array.isArray(sqlVals)) {
+                  sqlVals[2] = existingCart.id;
+                } else if (textOrConfig?.values && Array.isArray(textOrConfig.values)) {
+                  textOrConfig.values[2] = existingCart.id;
+                } else if (typeof textOrConfig === 'string') {
+                  textOrConfig = textOrConfig.replace(cartId, existingCart.id);
+                } else if (textOrConfig?.text) {
+                  textOrConfig.text = textOrConfig.text.replace(cartId, existingCart.id);
+                }
+              } else {
+                origMethod.call(context, `INSERT INTO carts (id, user_id) VALUES ('${cartId}', '${userId}') ON CONFLICT (id) DO NOTHING`, []);
+              }
+            } catch {}
+          }
+        }
+      }
+
+      if (/delete\s+from\s+["']?addresses["']?/i.test(sqlStr)) {
+        try {
+          origMethod.call(context, `DELETE FROM order_previews WHERE address_id IN (SELECT id FROM addresses)`, []);
+        } catch {}
+      }
+
       if (typeof textOrConfig === 'object' && textOrConfig !== null) {
         if (textOrConfig.values) {
           textOrConfig.values = sanitizeValues(textOrConfig.values);

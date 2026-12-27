@@ -99,6 +99,11 @@ export async function loadOrCreateThread(userId: string, threadId?: string) {
   const initialState = JSON.stringify({ stage: 'none' });
   const initialMessages = JSON.stringify([]);
   await db.execute(sql`
+    INSERT INTO users (id, city, diet)
+    VALUES (${userId}, 'Bengaluru', 'veg')
+    ON CONFLICT (id) DO NOTHING
+  `);
+  await db.execute(sql`
     INSERT INTO chat_threads (id, user_id, state, messages, updated_at)
     VALUES (${id}, ${userId}, ${initialState}::jsonb, ${initialMessages}::jsonb, NOW())
   `);

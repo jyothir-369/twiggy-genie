@@ -85,6 +85,10 @@ describe('Phase 3, Batch 2: Streaming and UI Reliability Final Test Suite', () =
     const dishRes = await db.execute(sql`SELECT id FROM dishes WHERE restaurant_id = ${restId} LIMIT 1`);
     const dishRow = (dishRes.rows?.[0] || dishRes[0]) as any;
     dishId = dishRow.id;
+
+    await db.update(dishes)
+      .set({ allergensKnown: true })
+      .where(eq(dishes.restaurantId, restId));
   }, 60000);
 
   afterEach(() => {

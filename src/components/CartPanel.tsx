@@ -48,8 +48,12 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
   const handleClear = async () => {
     setLoading(true);
     try {
-      await fetch('/api/cart', { method: 'DELETE' });
-      await fetchCart();
+      const res = await fetch('/api/cart', { method: 'DELETE' });
+      if (res.ok) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('twiggy-cart-refresh'));
+        }
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -59,12 +63,16 @@ export function CartPanel({ onOrderPlaced }: { onOrderPlaced: (orderId: string) 
 
   const updateQuantity = async (dishId: string, quantity: number) => {
     try {
-      await fetch('/api/cart/items', {
+      const res = await fetch('/api/cart/items', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ dishId, quantity, mode: 'set' }),
       });
-      await fetchCart();
+      if (res.ok) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('twiggy-cart-refresh'));
+        }
+      }
     } catch (e) {
       console.error(e);
     }

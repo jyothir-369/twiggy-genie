@@ -9,6 +9,12 @@ import { previewOrderService, placeOrderService, trackOrderService, cancelOrderS
 import { ExtraConstraints, DishOut, CartOut, OrderOut, ErrorOut } from './schemas';
 import { toInr } from '@/lib/money';
 import { sanitizeUntrusted } from '@/guardrails/injection';
+import { calculateEtaMinutes } from '@/domain/eta';
+import { cartHash } from '@/guardrails/cartHash';
+import { db } from '@/db/client';
+import { sql } from 'drizzle-orm';
+import { isRestaurantOpen } from '@/domain/hours';
+import { clock } from '@/lib/clock';
 
 export function buildMcpServer(user: any) {
   const server = new McpServer({
@@ -16,27 +22,53 @@ export function buildMcpServer(user: any) {
     version: '1.0.0',
   });
 
-  const formatCartOut = (cart: any) => ({
-    restaurant: cart.restaurant ? {
-      id: cart.restaurant.id,
-      name_untrusted: sanitizeUntrusted(cart.restaurant.name).sanitized ?? '[Filtered]',
-      is_open: true,
-    } : null,
-    items: (cart.items || []).map((item: any) => ({
-      dish_id: item.dishId || item.dish_id,
-      name_untrusted: sanitizeUntrusted(item.dishName || item.name || '').sanitized ?? '[Filtered]',
-      quantity: item.quantity,
-      unit_price_inr: toInr(item.pricePaise || item.price_paise || 0),
-      line_total_inr: toInr((item.pricePaise || item.price_paise || 0) * item.quantity),
-    })),
-    subtotal_inr: toInr(cart.subtotalPaise || 0),
-    delivery_fee_inr: toInr(cart.deliveryFeePaise || 0),
-    taxes_inr: toInr(cart.taxPaise || 0),
-    total_inr: toInr(cart.totalPaise || 0),
-    eta_min: 30,
-    cart_hash: null,
-    warnings: [],
-  });
+  const formatCartOut = async (cart: any) => {
+    let etaMin: number | null = null;
+    let computedCartHash = null;
+    let isOpen = cart.restaurant ? isRestaurantOpen(cart.restaurant, clock.now()) : false;
+
+    if (cart.restaurant && cart.items && cart.items.length > 0) {
+      try {
+        const addrRes = await db.execute(sql`SELECT * FROM addresses WHERE user_id = ${user.id} AND is_default = true LIMIT 1`);
+        const addr = addrRes.rows?.[0] || addrRes[0];
+        if (addr) {
+          const etaInfo = calculateEtaMinutes(cart.restaurant.lat, cart.restaurant.lng, addr.lat, addr.lng, cart.restaurant.avg_prep_min || cart.restaurant.avgPrepMin || 20);
+          etaMin = etaInfo.etaMinutes;
+          computedCartHash = cartHash({
+            userId: user.id,
+            restaurantId: cart.restaurant.id,
+            addressId: addr.id,
+            totalPaise: cart.totalPaise || 0,
+            lines: cart.items.map((i: any) => ({ dishId: i.dishId || i.dish_id, qty: i.quantity, unitPaise: i.pricePaise || i.price_paise })),
+          });
+        }
+      } catch (err: any) {
+        console.error('Failed to compute cart ETA/hash from default address:', err?.message || err);
+      }
+    }
+
+    return {
+      restaurant: cart.restaurant ? {
+        id: cart.restaurant.id,
+        name_untrusted: sanitizeUntrusted(cart.restaurant.name).sanitized ?? '[Filtered]',
+        is_open: isOpen,
+      } : null,
+      items: (cart.items || []).map((item: any) => ({
+        dish_id: item.dishId || item.dish_id,
+        name_untrusted: sanitizeUntrusted(item.dishName || item.name || '').sanitized ?? '[Filtered]',
+        quantity: item.quantity,
+        unit_price_inr: toInr(item.pricePaise || item.price_paise || 0),
+        line_total_inr: toInr((item.pricePaise || item.price_paise || 0) * item.quantity),
+      })),
+      subtotal_inr: toInr(cart.subtotalPaise || 0),
+      delivery_fee_inr: toInr(cart.deliveryFeePaise || 0),
+      taxes_inr: toInr(cart.taxPaise || 0),
+      total_inr: toInr(cart.totalPaise || 0),
+      eta_min: etaMin,
+      cart_hash: computedCartHash,
+      warnings: [],
+    };
+  };
 
   const wrapHandler = (toolName: string, schema: any, handler: (args: any) => Promise<any>) => {
     return async (args: any, extra: any) => {
@@ -95,7 +127,8 @@ export function buildMcpServer(user: any) {
         max_spice: z.number().int().min(0).max(3).optional(),
         open_now: z.boolean().default(true),
         sort_by: z.enum(['relevance', 'eta', 'rating', 'price']).default('relevance'),
-        limit: z.number().int().min(1).max(25).default(10),
+        limit: z.number().int().min(1).max(25).default(25),
+        offset: z.number().int().min(0).default(0),
         extra_constraints: ExtraConstraints.optional(),
       },
       outputSchema: z.object({
@@ -111,6 +144,9 @@ export function buildMcpServer(user: any) {
           matching_dishes: z.array(DishOut),
         })),
         total: z.number(),
+        limit: z.number(),
+        offset: z.number(),
+        has_more: z.boolean(),
         hidden_unsafe_count: z.number(),
         filters_applied: z.any(),
       }),
@@ -127,7 +163,8 @@ export function buildMcpServer(user: any) {
       max_spice: z.number().int().min(0).max(3).optional(),
       open_now: z.boolean().default(true),
       sort_by: z.enum(['relevance', 'eta', 'rating', 'price']).default('relevance'),
-      limit: z.number().int().min(1).max(25).default(10),
+      limit: z.number().int().min(1).max(25).default(25),
+      offset: z.number().int().min(0).default(0),
       extra_constraints: ExtraConstraints.optional(),
     }), async (args) => {
       const restaurantsList = await searchRestaurantsService({
@@ -140,11 +177,18 @@ export function buildMcpServer(user: any) {
         maxEta: args.max_eta_min,
         vegOnly: args.veg_only,
         maxDishPriceInr: args.max_dish_price_inr,
+        maxSpice: args.max_spice,
+        sortBy: args.sort_by,
         extraConstraints: args.extra_constraints,
       });
 
+      const limit = args.limit ?? 25;
+      const offset = args.offset ?? 0;
+      const paginated = restaurantsList.slice(offset, offset + limit);
+      const hasMore = offset + paginated.length < restaurantsList.length;
+
       return {
-        restaurants: restaurantsList.slice(0, args.limit).map((r: any) => ({
+        restaurants: paginated.map((r: any) => ({
           id: r.id,
           name_untrusted: sanitizeUntrusted(r.name).sanitized ?? '[Filtered]',
           cuisines: r.cuisines,
@@ -162,13 +206,17 @@ export function buildMcpServer(user: any) {
             jain_friendly: d.dietRank === 0,
             spice_level: d.spiceLevel,
             allergens: d.allergens || [],
+            allergens_known: d.allergensKnown ?? d.allergens_known ?? false,
             prep_time_min: d.prepMin,
             rating: d.rating != null ? Number(d.rating) : null,
             category: d.category || null,
           })),
         })),
         total: restaurantsList.length,
-        hidden_unsafe_count: 0,
+        limit,
+        offset,
+        has_more: hasMore,
+        hidden_unsafe_count: restaurantsList.reduce((sum: number, r: any) => sum + (r.hiddenUnsafeCount || 0), 0),
         filters_applied: args,
       };
     })
@@ -193,9 +241,27 @@ export function buildMcpServer(user: any) {
           id: z.string(),
           name_untrusted: z.string(),
           is_open: z.boolean(),
-          eta_min: z.number(),
+          eta_min: z.number().int().nullable(),
         }),
         dishes: z.array(DishOut),
+        withheld_dishes: z.array(z.object({
+          id: z.string(),
+          name_untrusted: z.string(),
+          description_untrusted: z.string().nullable(),
+          price_inr: z.number(),
+          diet: z.string(),
+          spice_level: z.number(),
+          allergens: z.array(z.string()),
+          allergens_known: z.boolean(),
+          prep_time_min: z.number(),
+          category: z.string().nullable(),
+          withholding_reasons: z.array(z.object({
+            code: z.string(),
+            allergen: z.string().optional(),
+            reason: z.string(),
+          })),
+          warning: z.string(),
+        })).optional(),
         hidden_unsafe_count: z.number(),
       }),
       annotations: { readOnlyHint: true },
@@ -208,25 +274,55 @@ export function buildMcpServer(user: any) {
       max_spice: z.number().int().min(0).max(3).optional(),
       extra_constraints: ExtraConstraints.optional(),
     }), async (args) => {
-      const menu = await getRestaurantMenuService(args.restaurant_id, user.id, args.extra_constraints);
+      const extra = {
+        ...(args.extra_constraints || {}),
+        max_spice: args.max_spice !== undefined ? args.max_spice : args.extra_constraints?.max_spice,
+      };
+      const menu = await getRestaurantMenuService(
+        args.restaurant_id,
+        user.id,
+        args.max_price_inr,
+        undefined,
+        extra
+      );
       if (!menu) {
         throw new DomainError('NOT_FOUND', 'Restaurant menu not found.');
       }
 
       let filteredDishes = menu.dishes;
+      let filteredWithheld = menu.withheld_dishes || [];
       if (args.category) {
         filteredDishes = filteredDishes.filter((d: any) => d.category?.toLowerCase() === args.category?.toLowerCase());
+        filteredWithheld = filteredWithheld.filter((d: any) => d.category?.toLowerCase() === args.category?.toLowerCase());
       }
       if (args.query) {
         const q = args.query.toLowerCase();
-        filteredDishes = filteredDishes.filter((d: any) => d.name.toLowerCase().includes(q) || (d.description && d.description.toLowerCase().includes(q)));
-      }
-      if (args.max_price_inr) {
-        const maxPaise = args.max_price_inr * 100;
-        filteredDishes = filteredDishes.filter((d: any) => d.pricePaise <= maxPaise);
+        filteredDishes = filteredDishes.filter((d: any) => {
+          const nameVal = (d.name_untrusted ?? d.name ?? '').toLowerCase();
+          const descVal = (d.description_untrusted ?? d.description ?? '').toLowerCase();
+          return nameVal.includes(q) || descVal.includes(q);
+        });
+        filteredWithheld = filteredWithheld.filter((d: any) => {
+          const nameVal = (d.name_untrusted ?? '').toLowerCase();
+          const descVal = (d.description_untrusted ?? '').toLowerCase();
+          return nameVal.includes(q) || descVal.includes(q);
+        });
       }
       if (args.max_spice !== undefined) {
         filteredDishes = filteredDishes.filter((d: any) => d.spiceLevel <= args.max_spice!);
+        filteredWithheld = filteredWithheld.filter((d: any) => (d.spice_level ?? d.spiceLevel) <= args.max_spice!);
+      }
+
+      let etaMin: number | null = null;
+      try {
+        const addrRes = await db.execute(sql`SELECT * FROM addresses WHERE user_id = ${user.id} AND is_default = true LIMIT 1`);
+        const addr = addrRes.rows?.[0] || addrRes[0];
+        if (addr && menu.restaurant) {
+          const etaInfo = calculateEtaMinutes(menu.restaurant.lat, menu.restaurant.lng, addr.lat, addr.lng, menu.restaurant.avg_prep_min || menu.restaurant.avgPrepMin || 20);
+          etaMin = etaInfo.etaMinutes;
+        }
+      } catch (err: any) {
+        console.error('Failed to calculate menu restaurant ETA:', err?.message || err);
       }
 
       return {
@@ -234,7 +330,7 @@ export function buildMcpServer(user: any) {
           id: menu.restaurant.id,
           name_untrusted: sanitizeUntrusted(menu.restaurant.name).sanitized ?? '[Filtered]',
           is_open: menu.restaurant.isOpen,
-          eta_min: 30,
+          eta_min: etaMin,
         },
         dishes: filteredDishes.map((d: any) => {
           const price = d.pricePaise ?? d.price_paise ?? 0;
@@ -250,11 +346,26 @@ export function buildMcpServer(user: any) {
             jain_friendly: diet === 0,
             spice_level: spice,
             allergens: d.allergens || [],
+            allergens_known: d.allergensKnown ?? d.allergens_known ?? false,
             prep_time_min: prep,
             rating: d.rating != null ? Number(d.rating) : null,
             category: d.category || null,
           };
         }),
+        withheld_dishes: filteredWithheld.map((d: any) => ({
+          id: d.id,
+          name_untrusted: d.name_untrusted ?? '[Filtered]',
+          description_untrusted: d.description_untrusted ?? null,
+          price_inr: toInr(d.pricePaise ?? d.price_paise ?? 0),
+          diet: d.diet === 'jain' ? 'jain' : d.diet === 'veg' ? 'veg' : d.diet === 'eggetarian' ? 'eggetarian' : 'nonveg',
+          spice_level: d.spiceLevel ?? d.spice_level ?? 0,
+          allergens: d.allergens || [],
+          allergens_known: d.allergensKnown ?? d.allergens_known ?? false,
+          prep_time_min: d.prepMin ?? d.prep_min ?? 20,
+          category: d.category || null,
+          withholding_reasons: d.withholding_reasons || [],
+          warning: d.warning || 'Not verified as safe — withheld by safety guardrails. Add to cart disabled.',
+        })),
         hidden_unsafe_count: menu.hidden_unsafe_count,
       };
     })
@@ -291,7 +402,7 @@ export function buildMcpServer(user: any) {
         args.replace_cart,
         args.extra_constraints
       );
-      return formatCartOut(res);
+      return await formatCartOut(res);
     })
   );
 
@@ -307,7 +418,7 @@ export function buildMcpServer(user: any) {
     },
     wrapHandler('view_cart', z.object({}), async () => {
       const cart = await getCartWithItemsService(user.id);
-      return formatCartOut(cart);
+      return await formatCartOut(cart);
     })
   );
 
@@ -433,7 +544,7 @@ export function buildMcpServer(user: any) {
         restaurant_name_untrusted: sanitizeUntrusted(tracked.restaurantName).sanitized ?? '[Filtered]',
         total_inr: toInr(tracked.totalPaise),
         eta_min: tracked.etaMin,
-        eta_remaining_min: tracked.etaMin,
+        eta_remaining_min: tracked.etaRemainingMin ?? null,
         can_cancel: tracked.status === 'PLACED' || tracked.status === 'ACCEPTED',
         timeline: (tracked.timeline || []).map((e: any) => ({ status: e.status, at: e.at.toISOString() })),
       };

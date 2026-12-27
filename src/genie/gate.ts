@@ -39,11 +39,35 @@ export class Gate {
     this.state = state || { stage: 'none' };
   }
 
+  isExplicitAcknowledgement(text: any): boolean {
+    if (typeof text !== 'string') return false;
+    const trimmed = text.trim().toLowerCase().replace(/[.,!?;]+$/, '').trim();
+    const hasAcknowledge = /\b(acknowledge|acknowledged|acknowledgement)\b/i.test(trimmed);
+    if (!hasAcknowledge) return false;
+
+    const hasBadWords = /\b(not|don't|dont|do not|never|disagree|no|cancel|nah|nope|wait|stop|refuse|reject|maybe|unsure|perhaps|if|unless|provided|when|supposing|depends|weather|nice|message|fast|deliver|change|total)\b/i.test(trimmed);
+    if (hasBadWords) return false;
+
+    const cleanAckMatch = /^(yes,?\s*)?(i\s+)?(acknowledge|acknowledged|acknowledgement)(\s+(high[_-]?value)?)?$/i.test(trimmed);
+    return cleanAckMatch;
+  }
+
   classify(text: any): 'affirm' | 'deny' | 'other' {
     if (typeof text !== 'string') return 'other';
     const trimmed = text.trim().toLowerCase().replace(/[.,!?;]+$/, '').trim();
     if (VALID_AFFIRMS.has(trimmed)) return 'affirm';
     if (VALID_NEGATES.has(trimmed)) return 'deny';
+
+    const hasAcknowledge = /\b(acknowledge|acknowledged|acknowledgement)\b/i.test(trimmed);
+    if (hasAcknowledge) {
+      const hasBadWords = /\b(not|don't|dont|do not|never|disagree|no|cancel|nah|nope|wait|stop|refuse|reject|maybe|unsure|perhaps|if|unless|provided|when|supposing|depends|weather|nice|message|fast|deliver|change|total)\b/i.test(trimmed);
+      if (!hasBadWords) {
+        const cleanAckMatch = /^(yes,?\s*)?(i\s+)?(acknowledge|acknowledged|acknowledgement)(\s+(high_value|high-value|high\s+value))?$/i.test(trimmed);
+        if (cleanAckMatch) {
+          return 'affirm';
+        }
+      }
+    }
 
     const words = trimmed.split(/\s+/);
     if (words.length > 3) return 'other';
@@ -119,14 +143,17 @@ export class Gate {
         this.state = { stage: 'none' };
       }
     } else if (this.state.stage === 'awaiting_ack') {
-      if (action === 'affirm') {
+      const trimmedText = typeof userText === 'string' ? userText.trim().toLowerCase() : '';
+      const hasNegation = /\b(not|don't|dont|do not|never|disagree|no|cancel|nah|nope|wait|stop|refuse|reject)\b/i.test(trimmedText);
+
+      if (hasNegation || action === 'deny' || !this.isExplicitAcknowledgement(userText)) {
+        this.state = { stage: 'none' };
+      } else {
         this.state.stage = 'granted';
         this.state.grantedAcks = this.state.pending?.requiresAcks || [];
-      } else {
-        this.state = { stage: 'none' };
       }
     } else if (this.state.stage === 'granted') {
-      if (action === 'deny') {
+      if (action === 'deny' || action === 'other' || /\b(change|wait|stop|cancel|instead|make|add|remove|replace|switch)\b/i.test(userText)) {
         this.state = { stage: 'none' };
       }
     } else {
@@ -139,7 +166,7 @@ export class Gate {
   deterministicReply(): string | null {
     if (this.state.stage === 'awaiting_ack' && this.state.pending) {
       const total = this.state.pending.totalInr;
-      return `This order is ₹${total} — above ₹2,000 or your budget. Reply **yes** again to confirm ₹${total}.`;
+      return `This order is ₹${total} — above ₹2,000 or your budget. Reply **I acknowledge HIGH_VALUE** to confirm ₹${total}.`;
     }
     return null;
   }
@@ -225,7 +252,7 @@ export class Gate {
   }
 
   afterCall(toolName: string, args: any, res: any) {
-    let sc = res?.structuredContent;
+    let sc = res?.structuredContent || res?.data;
     if (!sc && res?.content && Array.isArray(res.content)) {
       const textBlock = res.content.find((c: any) => c && c.type === 'text');
       if (textBlock && typeof textBlock.text === 'string') {
@@ -246,7 +273,7 @@ export class Gate {
       this.state.stage = 'awaiting_yes';
       this.state.pending = {
         confirmationId: sc.confirmation_id || sc.confirmationId,
-        totalInr: sc.summary?.total_inr || sc.total_inr || sc.pricing?.totalPaise / 100 || 0,
+        totalInr: sc.summary?.total_inr || sc.total_inr || (sc.pricing?.totalPaise ? sc.pricing.totalPaise / 100 : 0),
         requiresAcks: sc.requires_acks || sc.requiredAcks || [],
       };
       this.state.grantedAcks = undefined;
@@ -254,7 +281,7 @@ export class Gate {
       if (this.state.stage === 'granted' || this.state.stage === 'awaiting_ack' || this.state.stage === 'awaiting_yes') {
         this.state = { stage: 'none' };
       }
-    } else if (toolName === 'place_order' && !res.isError) {
+    } else if (toolName === 'place_order') {
       this.state = { stage: 'none' };
     }
   }

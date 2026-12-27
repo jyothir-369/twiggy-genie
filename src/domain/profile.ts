@@ -3,7 +3,7 @@ import { users, addresses, orderPreviews } from '@/db/schema';
 import { eq, and, isNull } from 'drizzle-orm';
 import { DomainError } from '@/lib/errors';
 import { normalizeAllergens } from '@/guardrails/allergens';
-import { resolveCity } from '@/domain/geo';
+import { resolveCity, getCoordinatesForCity } from './geo';
 import { clock } from '@/lib/clock';
 import { z } from 'zod';
 
@@ -74,11 +74,21 @@ export async function updateUserProfileService(userId: string, data: any) {
   });
 }
 
-export async function addUserAddressService(userId: string, address: { label?: string; line1: string; city: string; lat: number; lng: number; isDefault?: boolean }) {
+export async function addUserAddressService(userId: string, address: { label?: string; line1: string; city: string; lat?: number; lng?: number; isDefault?: boolean }) {
   const city = resolveCity(address.city);
-  if (address.lat < -90 || address.lat > 90 || address.lng < -180 || address.lng > 180) {
+  const lat = address.lat;
+  const lng = address.lng;
+
+  if (lat === undefined || lng === undefined || typeof lat !== 'number' || typeof lng !== 'number' || isNaN(lat) || isNaN(lng)) {
+    throw new DomainError('VALIDATION', 'Precise latitude and longitude coordinates are required for the address. City-centre coordinate fallback is not allowed.');
+  }
+
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     throw new DomainError('VALIDATION', 'Invalid latitude or longitude bounds.');
   }
+
+  const validatedLat = lat;
+  const validatedLng = lng;
 
   return await db.transaction(async (tx: any) => {
     if (address.isDefault) {
@@ -92,8 +102,8 @@ export async function addUserAddressService(userId: string, address: { label?: s
         label: address.label || 'Home',
         line1: address.line1,
         city,
-        lat: address.lat,
-        lng: address.lng,
+        lat: validatedLat,
+        lng: validatedLng,
         isDefault: address.isDefault ?? true,
       })
       .returning();

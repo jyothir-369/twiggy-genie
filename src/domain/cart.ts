@@ -129,6 +129,16 @@ export async function addToCartService(
   replaceCart: boolean = false,
   extraConstraints?: ExtraConstraints
 ) {
+  if (typeof quantity !== 'number' || isNaN(quantity) || !Number.isInteger(quantity)) {
+    throw new DomainError('VALIDATION', 'Quantity must be an integer.');
+  }
+  if (quantity < 0 || (quantity === 0 && mode !== 'set')) {
+    throw new DomainError('VALIDATION', 'Quantity must be positive (between 1 and 10).');
+  }
+  if (quantity > 10 && mode === 'set') {
+    throw new DomainError('VALIDATION', 'Quantity cannot exceed maximum database limit of 10.');
+  }
+
   const dishRes = await db.execute(sql`SELECT * FROM dishes WHERE id = ${dishId}`);
   const dish = dishRes.rows?.[0] || dishRes[0];
   if (!dish) {
@@ -195,6 +205,24 @@ export async function addToCartService(
           'Cart contains items from another restaurant. Clear cart or set replace_cart: true to replace.'
         );
       }
+    }
+
+    // Check existing cumulative quantity for this dish in cart
+    const existingRes = await tx.execute(sql`SELECT quantity FROM cart_items WHERE cart_id = ${cartId} AND dish_id = ${dishId}`);
+    const existingRow = existingRes.rows?.[0] || existingRes[0];
+    const existingQty = existingRow ? Number(existingRow.quantity) : 0;
+    const targetQty = mode === 'set' ? quantity : existingQty + quantity;
+
+    if (targetQty > 10) {
+      throw new DomainError('VALIDATION', 'Cumulative quantity cannot exceed maximum database limit of 10.');
+    }
+    if (targetQty < 0) {
+      throw new DomainError('VALIDATION', 'Quantity cannot be negative.');
+    }
+    if (targetQty === 0 && quantity !== 0 && mode === 'set') {
+      // allowed
+    } else if (targetQty < 1 && targetQty !== 0) {
+      throw new DomainError('VALIDATION', 'Quantity must be at least 1.');
     }
 
     if (!cartRestId) {

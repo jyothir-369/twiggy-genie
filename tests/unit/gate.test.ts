@@ -110,10 +110,39 @@ describe('Gate Unit Tests (Batch 1: Agent & Confirmation Integrity)', () => {
     expect(gate.state.stage).toBe('none');
   });
 
-  it('6. High-value two-confirmation flow: awaiting_yes -> awaiting_ack -> granted with required acks', () => {
-    const gate = new Gate();
+  it('6. High-value two-confirmation flow: awaiting_yes -> awaiting_ack -> granted with required acks vs plain confirmations', () => {
+    // 1. Initial yes followed by another plain yes — must not grant
+    const gatePlain = new Gate();
+    gatePlain.afterCall('preview_order', {}, {
+      isError: false,
+      structuredContent: {
+        confirmation_id: 'cnf_high',
+        total_inr: 3000,
+        requires_acks: ['HIGH_VALUE'],
+      },
+    });
+    gatePlain.onUserTurn('yes');
+    expect(gatePlain.state.stage).toBe('awaiting_ack');
+    gatePlain.onUserTurn('yes');
+    expect(gatePlain.state.stage).toBe('none');
 
-    gate.afterCall('preview_order', {}, {
+    // 2. Initial yes followed by "go ahead" — must not grant
+    const gateGoAhead = new Gate();
+    gateGoAhead.afterCall('preview_order', {}, {
+      isError: false,
+      structuredContent: {
+        confirmation_id: 'cnf_high',
+        total_inr: 3000,
+        requires_acks: ['HIGH_VALUE'],
+      },
+    });
+    gateGoAhead.onUserTurn('yes');
+    gateGoAhead.onUserTurn('go ahead');
+    expect(gateGoAhead.state.stage).toBe('none');
+
+    // 3. Initial yes followed by "I acknowledge HIGH_VALUE" or "yes, I acknowledge HIGH_VALUE" — may grant
+    const gateAck = new Gate();
+    gateAck.afterCall('preview_order', {}, {
       isError: false,
       structuredContent: {
         confirmation_id: 'cnf_high',
@@ -122,19 +151,19 @@ describe('Gate Unit Tests (Batch 1: Agent & Confirmation Integrity)', () => {
       },
     });
 
-    expect(gate.state.stage).toBe('awaiting_yes');
+    expect(gateAck.state.stage).toBe('awaiting_yes');
 
     // First yes
-    gate.onUserTurn('yes');
-    expect(gate.state.stage).toBe('awaiting_ack');
-    expect(gate.deterministicReply()).toContain('above ₹2,000');
+    gateAck.onUserTurn('yes');
+    expect(gateAck.state.stage).toBe('awaiting_ack');
+    expect(gateAck.deterministicReply()).toContain('I acknowledge HIGH_VALUE');
 
-    // Second yes
-    gate.onUserTurn('yes');
-    expect(gate.state.stage).toBe('granted');
-    expect(gate.state.grantedAcks).toEqual(['HIGH_VALUE']);
+    // Second explicit acknowledgment
+    gateAck.onUserTurn('yes, I acknowledge HIGH_VALUE');
+    expect(gateAck.state.stage).toBe('granted');
+    expect(gateAck.state.grantedAcks).toEqual(['HIGH_VALUE']);
 
-    const rewritten = gate.rewriteArgs('place_order', { confirmation_id: 'cnf_high' });
+    const rewritten = gateAck.rewriteArgs('place_order', { confirmation_id: 'cnf_high' });
     expect(rewritten.acknowledged).toEqual(['HIGH_VALUE']);
   });
 
@@ -333,5 +362,29 @@ describe('Gate Unit Tests (Batch 1: Agent & Confirmation Integrity)', () => {
     const placeDec = gate.beforeCall('place_order', { confirmation_id: 'cnf_123' });
     expect(placeDec.block).toBe(true);
     expect(placeDec.result?.structuredContent?.error?.code).toBe('ORDER_NOT_REQUESTED');
+  });
+
+  it('19. Reset gate approval after both successful and failed place_order calls', () => {
+    const gate = new Gate();
+    gate.state.stage = 'granted';
+    gate.state.grantedAcks = ['HIGH_VALUE'];
+
+    // Failed place_order call
+    gate.afterCall('place_order', { confirmation_id: 'cnf_1' }, { isError: true, structuredContent: { error: { code: 'FAIL' } } });
+    expect(gate.state.stage).toBe('none');
+
+    gate.state.stage = 'granted';
+    // Successful place_order call
+    gate.afterCall('place_order', { confirmation_id: 'cnf_1' }, { isError: false, structuredContent: {} });
+    expect(gate.state.stage).toBe('none');
+  });
+
+  it('20. Clear granted approval when subsequent user turn changes direction', () => {
+    const gate = new Gate();
+    gate.state.stage = 'granted';
+    gate.state.grantedAcks = ['HIGH_VALUE'];
+
+    gate.onUserTurn('actually cancel this and make it two');
+    expect(gate.state.stage).toBe('none');
   });
 });

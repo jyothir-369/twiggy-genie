@@ -94,7 +94,8 @@ export function allergenViolations(d: { allergens: any; allergensKnown: boolean;
   const normUser = normalizeAllergens(userAllergens);
   const dishAllergens = normalizeAllergens(d.allergens);
   const v: Violation[] = [];
-  if (normUser.length && !d.allergensKnown) {
+  const allergensKnownVal = d.allergensKnown ?? (d as any).allergens_known ?? false;
+  if (allergensKnownVal !== true) {
     v.push({ code: 'ALLERGEN_UNKNOWN' });
   }
   for (const a of normUser) {

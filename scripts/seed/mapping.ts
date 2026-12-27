@@ -72,27 +72,25 @@ export function mapDish(raw: any) {
 
   if (hasValidAllergenArray) {
     allergens = raw.allergens.map((s: string) => s.trim());
-    allergensKnown = true;
   } else {
     allergens = [];
-    allergensKnown = false;
   }
 
-  // Must not let allergens_known: true override missing or malformed raw.allergens.
-  // Preserve explicit false. Treat malformed flag values as fail-closed.
-  if (raw.allergens_known !== undefined && raw.allergens_known !== null) {
-    const flag = raw.allergens_known;
-    if (flag === false || flag === 'false' || flag === 0) {
-      allergensKnown = false;
-    } else if (flag === true || flag === 'true' || flag === 1) {
-      if (!hasValidAllergenArray) {
-        allergensKnown = false;
-      } else {
-        allergensKnown = true;
-      }
-    } else {
-      allergensKnown = false;
-    }
+  const explicitTrustedSignal =
+    raw.allergens_known === true ||
+    raw.allergens_known === 'true' ||
+    raw.allergens_known === 1 ||
+    raw.allergens_verified === true ||
+    raw.allergens_verified === 'true' ||
+    raw.allergens_verified === 1 ||
+    raw.verified === true ||
+    raw.verified === 'true' ||
+    raw.verified === 1;
+
+  if (explicitTrustedSignal && hasValidAllergenArray && allergens.length > 0) {
+    allergensKnown = true;
+  } else {
+    allergensKnown = false;
   }
 
   return {

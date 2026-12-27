@@ -21,6 +21,8 @@ export default function SettingsPage() {
   const [addrLabel, setAddrLabel] = useState('Home');
   const [addrLine1, setAddrLine1] = useState('');
   const [addrCity, setAddrCity] = useState('Bangalore');
+  const [addrLat, setAddrLat] = useState('');
+  const [addrLng, setAddrLng] = useState('');
 
   const fetchData = async () => {
     try {
@@ -92,6 +94,17 @@ export default function SettingsPage() {
     e.preventDefault();
     setMessage(null);
     try {
+      if (!addrLat || !addrLat.trim() || !addrLng || !addrLng.trim()) {
+        setMessage('Error adding address: Latitude and longitude coordinates cannot be blank.');
+        return;
+      }
+      const latNum = Number(addrLat);
+      const lngNum = Number(addrLng);
+      if (isNaN(latNum) || isNaN(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+        setMessage('Error adding address: Precise valid latitude and longitude coordinates are required (city-centre fallback is not allowed).');
+        return;
+      }
+
       const res = await fetch('/api/me/addresses', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -99,14 +112,16 @@ export default function SettingsPage() {
           label: addrLabel,
           line1: addrLine1,
           city: addrCity,
-          lat: 12.9716,
-          lng: 77.5946,
+          lat: latNum,
+          lng: lngNum,
           isDefault: true,
         }),
       });
       if (res.ok) {
         setMessage('Address added successfully!');
         setAddrLine1('');
+        setAddrLat('');
+        setAddrLng('');
         await fetchData();
       } else {
         const err = await res.json();
@@ -263,7 +278,7 @@ export default function SettingsPage() {
                 ))}
               </div>
 
-              <form onSubmit={handleAddAddress} className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-gray-100 text-xs">
+              <form onSubmit={handleAddAddress} className="grid grid-cols-1 md:grid-cols-6 gap-3 pt-3 border-t border-gray-100 text-xs">
                 <input
                   type="text"
                   placeholder="Label (Home, Work)"
@@ -277,6 +292,36 @@ export default function SettingsPage() {
                   required
                   value={addrLine1}
                   onChange={e => setAddrLine1(e.target.value)}
+                  className="border border-gray-300 rounded-lg px-3 py-2"
+                />
+                <select
+                  value={addrCity}
+                  onChange={e => setAddrCity(e.target.value)}
+                  className="border border-gray-300 rounded-lg px-3 py-2"
+                >
+                  <option value="Bangalore">Bangalore</option>
+                  <option value="Mumbai">Mumbai</option>
+                  <option value="Delhi">Delhi</option>
+                  <option value="Hyderabad">Hyderabad</option>
+                  <option value="Chennai">Chennai</option>
+                  <option value="Pune">Pune</option>
+                </select>
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="Latitude (e.g. 12.9716)"
+                  required
+                  value={addrLat}
+                  onChange={e => setAddrLat(e.target.value)}
+                  className="border border-gray-300 rounded-lg px-3 py-2"
+                />
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="Longitude (e.g. 77.5946)"
+                  required
+                  value={addrLng}
+                  onChange={e => setAddrLng(e.target.value)}
                   className="border border-gray-300 rounded-lg px-3 py-2"
                 />
                 <button

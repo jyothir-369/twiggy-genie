@@ -20,6 +20,7 @@ export const DishOut = z.object({
   jain_friendly: z.boolean(),
   spice_level: z.number().int().min(0).max(3),
   allergens: z.array(z.string()),
+  allergens_known: z.boolean(),
   prep_time_min: z.number().int(),
   rating: z.number().nullable(),
   category: z.string().nullable(),

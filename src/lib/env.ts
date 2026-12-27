@@ -35,6 +35,21 @@ const envSchema = z.object({
   CRON_SECRET: z.string().optional(),
 });
 
+export function validateProductionSecrets(authSecret?: string, confirmSecret?: string) {
+  const a = authSecret || process.env.AUTH_SECRET;
+  const c = confirmSecret || process.env.CONFIRM_HMAC_SECRET;
+  if (!a || Buffer.byteLength(a, 'utf8') < 32 || a.includes('test-auth-secret') || a === 'test-auth-secret-key-32-bytes-minimum-1234567890') {
+    throw new Error('Production execution requires a valid, distinct AUTH_SECRET of at least 32 UTF-8 bytes (cannot use test defaults).');
+  }
+  if (!c || Buffer.byteLength(c, 'utf8') < 32 || c.includes('test-confirm-hmac') || c === 'test-confirm-hmac-secret-32-bytes-1234567890') {
+    throw new Error('Production execution requires a valid, distinct CONFIRM_HMAC_SECRET of at least 32 UTF-8 bytes (cannot use test defaults).');
+  }
+  if (a === c) {
+    throw new Error('Production execution requires AUTH_SECRET and CONFIRM_HMAC_SECRET to be distinct.');
+  }
+  return true;
+}
+
 const parseEnv = () => {
   const envWithUser = process.env as Record<string, string | undefined>;
   const resolvedEnv: Record<string, string | undefined> = {
@@ -42,11 +57,26 @@ const parseEnv = () => {
     OMNIROUTE_API_KEY: envWithUser.OMNIROUTE_API_KEY || getUserEnv('OMNIROUTE_API_KEY'),
     OPENROUTER_API_KEY: envWithUser.OPENROUTER_API_KEY || getUserEnv('OPENROUTER_API_KEY'),
   };
+
+  const isProduction = resolvedEnv.NODE_ENV === 'production';
+  if (isProduction) {
+    validateProductionSecrets(resolvedEnv.AUTH_SECRET, resolvedEnv.CONFIRM_HMAC_SECRET);
+  }
+
   const parsed = envSchema.safeParse(resolvedEnv);
   if (parsed.success) {
+    if (isProduction) {
+      const authSecret = parsed.data.AUTH_SECRET;
+      const confirmSecret = parsed.data.CONFIRM_HMAC_SECRET;
+      if (Buffer.byteLength(authSecret, 'utf8') < 32 || Buffer.byteLength(confirmSecret, 'utf8') < 32 || authSecret === 'test-auth-secret-key-32-bytes-minimum-1234567890' || confirmSecret === 'test-confirm-hmac-secret-32-bytes-1234567890') {
+        throw new Error('Production execution cannot use default test secrets or secrets under 32 UTF-8 bytes.');
+      }
+    }
     return parsed.data;
   }
-  // Fallback defaults for missing/unconfigured env in tests/development
+  if (isProduction) {
+    throw new Error('Invalid environment configuration in production: ' + JSON.stringify(parsed.error.format()));
+  }
   return {
     DATABASE_URL: resolvedEnv.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/twiggy',
     AUTH_SECRET: resolvedEnv.AUTH_SECRET || 'test-auth-secret-key-32-bytes-minimum-1234567890',
@@ -67,5 +97,49 @@ const parseEnv = () => {
     CRON_SECRET: resolvedEnv.CRON_SECRET,
   };
 };
+
+export function parseEnvForTesting(testEnv: Record<string, string | undefined>) {
+  const resolvedEnv: Record<string, string | undefined> = {
+    ...process.env,
+    ...testEnv,
+  };
+  const isProduction = resolvedEnv.NODE_ENV === 'production';
+  if (isProduction) {
+    validateProductionSecrets(resolvedEnv.AUTH_SECRET, resolvedEnv.CONFIRM_HMAC_SECRET);
+  }
+  const parsed = envSchema.safeParse(resolvedEnv);
+  if (parsed.success) {
+    if (isProduction) {
+      const authSecret = parsed.data.AUTH_SECRET;
+      const confirmSecret = parsed.data.CONFIRM_HMAC_SECRET;
+      if (Buffer.byteLength(authSecret, 'utf8') < 32 || Buffer.byteLength(confirmSecret, 'utf8') < 32 || authSecret === 'test-auth-secret-key-32-bytes-minimum-1234567890' || confirmSecret === 'test-confirm-hmac-secret-32-bytes-1234567890') {
+        throw new Error('Production execution cannot use default test secrets or secrets under 32 UTF-8 bytes.');
+      }
+    }
+    return parsed.data;
+  }
+  if (isProduction) {
+    throw new Error('Invalid environment configuration in production: ' + JSON.stringify(parsed.error.format()));
+  }
+  return {
+    DATABASE_URL: resolvedEnv.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/twiggy',
+    AUTH_SECRET: resolvedEnv.AUTH_SECRET || 'test-auth-secret-key-32-bytes-minimum-1234567890',
+    CONFIRM_HMAC_SECRET: resolvedEnv.CONFIRM_HMAC_SECRET || 'test-confirm-hmac-secret-32-bytes-1234567890',
+    APP_URL: resolvedEnv.APP_URL,
+    GOOGLE_GENERATIVE_AI_API_KEY: resolvedEnv.GOOGLE_GENERATIVE_AI_API_KEY,
+    GENIE_MODEL: resolvedEnv.GENIE_MODEL || 'gemini-2.5-flash',
+    LLM_PROVIDER: (resolvedEnv.LLM_PROVIDER as any) || 'google',
+    OPENROUTER_API_KEY: resolvedEnv.OPENROUTER_API_KEY,
+    OMNIROUTE_API_KEY: resolvedEnv.OMNIROUTE_API_KEY,
+    OMNIROUTE_BASE_URL: resolvedEnv.OMNIROUTE_BASE_URL || 'http://localhost:20128/v1',
+    SIM_SPEED: 10,
+    CONFIRM_TTL_S: 600,
+    HIGH_VALUE_PAISE: 200000,
+    EVAL_MODE: false,
+    EVAL_SECRET: resolvedEnv.EVAL_SECRET,
+    EVAL_DELIVERY_RADIUS_KM: 15,
+    CRON_SECRET: resolvedEnv.CRON_SECRET,
+  };
+}
 
 export const env = parseEnv();

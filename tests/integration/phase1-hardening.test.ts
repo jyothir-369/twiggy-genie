@@ -5,6 +5,7 @@ import { resolveCity } from '@/domain/geo';
 import { mapDish, mapRestaurant } from '../../scripts/seed/mapping';
 import { searchRestaurantsService } from '@/domain/catalog';
 import { runSeed } from '../../scripts/seed';
+import { validateProductionSecrets, parseEnvForTesting } from '@/lib/env';
 
 describe('Phase 1 Final Comprehensive Verification & Hardening Suite', () => {
   it('1. Canonicalizes city aliases correctly', () => {
@@ -97,5 +98,42 @@ describe('Phase 1 Final Comprehensive Verification & Hardening Suite', () => {
     expect(report.counts.restaurants).toBeGreaterThanOrEqual(120);
     expect(report.counts.dishes).toBeGreaterThanOrEqual(3000);
     expect(report.city_anchors.length).toBe(uniqueCities.size);
+  });
+
+  it('5. Exercises actual environment parsing path via parseEnvForTesting in dev/test vs production mode', () => {
+    const validSecret1 = 'a'.repeat(32);
+    const validSecret2 = 'b'.repeat(32);
+    const shortMultibyte = '🚀🚀🚀'; // 12 bytes (< 32)
+    const longMultibyte = '🚀'.repeat(16); // 64 bytes (>= 32)
+
+    expect(() => validateProductionSecrets(validSecret1, validSecret2)).not.toThrow();
+    expect(() => validateProductionSecrets(longMultibyte, validSecret2)).not.toThrow();
+    expect(() => validateProductionSecrets(shortMultibyte, validSecret2)).toThrow();
+    expect(() => validateProductionSecrets('test-auth-secret-key-32-bytes-minimum-1234567890', validSecret2)).toThrow();
+    expect(() => validateProductionSecrets(validSecret1, 'test-confirm-hmac-secret-32-bytes-1234567890')).toThrow();
+    expect(() => validateProductionSecrets(validSecret1, validSecret1)).toThrow();
+
+    // In test/development mode, default test secrets or short secrets are accepted via environment parsing without throwing
+    const devConfig = parseEnvForTesting({
+      NODE_ENV: 'test',
+      AUTH_SECRET: 'test-auth-secret-key-32-bytes-minimum-1234567890',
+      CONFIRM_HMAC_SECRET: 'test-confirm-hmac-secret-32-bytes-1234567890',
+    });
+    expect(devConfig.AUTH_SECRET).toBeDefined();
+
+    // In production mode, test default secrets must throw fail-closed errors
+    expect(() => parseEnvForTesting({
+      NODE_ENV: 'production',
+      AUTH_SECRET: 'test-auth-secret-key-32-bytes-minimum-1234567890',
+      CONFIRM_HMAC_SECRET: validSecret2,
+    })).toThrow();
+
+    // In production mode, valid distinct secrets (>= 32 UTF-8 bytes) succeed via environment parsing
+    const prodConfig = parseEnvForTesting({
+      NODE_ENV: 'production',
+      AUTH_SECRET: validSecret1,
+      CONFIRM_HMAC_SECRET: validSecret2,
+    });
+    expect(prodConfig.AUTH_SECRET).toBe(validSecret1);
   });
 });

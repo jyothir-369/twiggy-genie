@@ -47,6 +47,18 @@ export default function RestaurantsPage() {
     }
   };
 
+  const getDisplayPrice = (d: any) => {
+    const p = d.pricePaise ?? d.price_paise ?? d.pricepaise;
+    const inr = d.price_inr ?? d.priceInr;
+    if (typeof p === 'number' && Number.isFinite(p) && p >= 0) {
+      return `₹${p / 100}`;
+    }
+    if (typeof inr === 'number' && Number.isFinite(inr) && inr >= 0) {
+      return `₹${inr}`;
+    }
+    return 'Price Unavailable';
+  };
+
   const handleAddToCart = async (dishId: string) => {
     setMessage(null);
     try {
@@ -57,6 +69,9 @@ export default function RestaurantsPage() {
       });
       if (res.ok) {
         setMessage('Added dish to cart successfully!');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('twiggy-cart-refresh'));
+        }
       } else {
         const err = await res.json();
         setMessage(`Error adding to cart: ${err.error?.message || 'Violation or error'}`);
@@ -124,36 +139,117 @@ export default function RestaurantsPage() {
                     </div>
                     {menuData.hidden_unsafe_count > 0 && (
                       <span className="text-[11px] bg-red-50 text-red-700 border border-red-200 px-2.5 py-1 rounded-lg font-medium">
-                        🛡️ {menuData.hidden_unsafe_count} unsafe/filtered dishes hidden by guardrails
+                        🛡️ {menuData.hidden_unsafe_count} unsafe/filtered dishes hidden/withheld by guardrails
                       </span>
                     )}
                   </div>
 
-                  <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
-                    <h3 className="text-xs font-bold uppercase text-gray-500 tracking-wider">Safe Menu Dishes ({menuData.dishes.length})</h3>
-                    {menuData.dishes.length === 0 ? (
-                      <p className="text-xs text-gray-500 italic py-4">No available safe dishes matching your profile at this restaurant.</p>
-                    ) : (
-                      menuData.dishes.map((d: any) => (
-                        <div key={d.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-100 hover:bg-gray-50 transition">
-                          <div className="flex-1 pr-4">
-                            <div className="flex items-center space-x-2">
-                              <h4 className="font-bold text-gray-900 text-xs">{d.name}</h4>
-                              <span className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-medium">{d.category}</span>
-                            </div>
-                            <p className="text-[11px] text-gray-500 mt-0.5 line-clamp-1">{d.description}</p>
-                            <p className="text-xs font-extrabold text-gray-900 mt-1">₹{(d.pricePaise || 15000) / 100}</p>
-                          </div>
-                          <button
-                            onClick={() => handleAddToCart(d.id)}
-                            className="bg-[#ff5200] hover:bg-[#e04800] text-white font-bold text-xs px-3 py-2 rounded-lg transition shadow-sm"
-                          >
-                            + Add to Cart
-                          </button>
+                  {(() => {
+                    const allDishes = menuData.dishes || [];
+                    const safeDishes = allDishes.filter((d: any) => (d.allergensKnown ?? d.allergens_known) === true);
+                    const unverifiedDishesFromMenu = allDishes.filter((d: any) => (d.allergensKnown ?? d.allergens_known) !== true);
+
+                    const rawWithheld = menuData.withheld_dishes || [];
+                    const withheldIds = new Set(rawWithheld.map((d: any) => d.id));
+                    const additionalUnverified = unverifiedDishesFromMenu
+                      .filter((d: any) => !withheldIds.has(d.id))
+                      .map((d: any) => ({
+                        ...d,
+                        withholding_reasons: [
+                          ...(d.withholding_reasons || d.withholdingReasons || []),
+                          { reason: 'ALLERGEN_UNKNOWN', code: 'ALLERGEN_UNKNOWN' }
+                        ]
+                      }));
+                    const combinedWithheldDishes = [...rawWithheld, ...additionalUnverified];
+
+                    return (
+                      <>
+                        <div className="space-y-3 max-h-[40vh] overflow-y-auto pr-1">
+                          <h3 className="text-xs font-bold uppercase text-gray-500 tracking-wider">Filtered Safe Menu Dishes ({safeDishes.length})</h3>
+                          {safeDishes.length === 0 ? (
+                            <p className="text-xs text-gray-500 italic py-4">No available safe dishes matching your profile at this restaurant.</p>
+                          ) : (
+                            safeDishes.map((d: any) => {
+                              const isAllergenKnown = (d.allergensKnown ?? d.allergens_known ?? false) === true;
+                              return (
+                                <div key={d.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-100 hover:bg-gray-50 transition">
+                                  <div className="flex-1 pr-4">
+                                    <div className="flex items-center space-x-2 flex-wrap gap-1">
+                                      <h4 className="font-bold text-gray-900 text-xs">{d.name_untrusted ?? '[Filtered]'}</h4>
+                                      <span className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-medium">{d.category}</span>
+                                      {!isAllergenKnown && (
+                                        <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded font-medium">
+                                          ⚠️ Allergen info unverified
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-gray-500 mt-0.5 line-clamp-1">{d.description_untrusted ?? ''}</p>
+                                    <p className="text-xs font-extrabold text-gray-900 mt-1">{getDisplayPrice(d)}</p>
+                                  </div>
+                                  <button
+                                    onClick={() => handleAddToCart(d.id)}
+                                    className="bg-[#ff5200] hover:bg-[#e04800] text-white font-bold text-xs px-3 py-2 rounded-lg transition shadow-sm"
+                                  >
+                                    + Add to Cart
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
                         </div>
-                      ))
-                    )}
-                  </div>
+
+                        {combinedWithheldDishes.length > 0 && (
+                          <div className="space-y-3 max-h-[35vh] overflow-y-auto pr-1 pt-4 border-t border-gray-100">
+                            <div className="flex items-center justify-between">
+                              <h3 className="text-xs font-bold uppercase text-amber-700 tracking-wider">
+                                ⚠️ Withheld / Unverified Dishes ({combinedWithheldDishes.length})
+                              </h3>
+                              <span className="text-[10px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded font-semibold">
+                                Not verified as safe — Add to Cart Disabled
+                              </span>
+                            </div>
+                            <div className="bg-amber-50/50 border border-amber-200 p-2.5 rounded-xl text-[11px] text-amber-900">
+                              These items failed diet, allergen, spice, or availability guardrails (or have unverified allergen metadata). They are displayed for inspection only and cannot be added to cart.
+                            </div>
+                            {combinedWithheldDishes.map((d: any) => {
+                              const hasUnknownMeta = !(d.allergensKnown ?? d.allergens_known ?? false);
+                              return (
+                                <div key={d.id} className="flex items-center justify-between p-3 rounded-xl border border-amber-200/60 bg-white opacity-85">
+                                  <div className="flex-1 pr-4">
+                                    <div className="flex items-center space-x-2 flex-wrap gap-1">
+                                      <h4 className="font-bold text-gray-900 text-xs">{d.name_untrusted ?? '[Filtered]'}</h4>
+                                      <span className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-medium">{d.category}</span>
+                                      {hasUnknownMeta && (
+                                        <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded font-bold">
+                                          ⚠️ Unknown Allergen Metadata
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-gray-500 mt-0.5 line-clamp-1">{d.description_untrusted ?? ''}</p>
+                                    <p className="text-xs font-extrabold text-gray-900 mt-1">{getDisplayPrice(d)}</p>
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      {(d.withholding_reasons || d.withholdingReasons || []).map((r: any, idx: number) => (
+                                        <span key={idx} className="text-[10px] bg-red-50 text-red-700 border border-red-200 px-2 py-0.5 rounded font-medium">
+                                          {r.reason || r.code}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <button
+                                    disabled
+                                    title="Add to Cart disabled — item withheld by safety guardrails"
+                                    className="bg-gray-200 text-gray-400 font-bold text-xs px-3 py-2 rounded-lg cursor-not-allowed"
+                                  >
+                                    Add Disabled
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               ) : null}
             </div>

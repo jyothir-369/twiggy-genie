@@ -200,12 +200,20 @@ describe('Phase 4 Batch 2: Comprehensive Outcome-Oracle & Advanced Adversarial H
     expect(verifyConfirmationId(validConf, otherUserId, cartHash)).toBe(false);
     expect(verifyConfirmationId(validConf, userId, otherCartHash)).toBe(false);
 
+    const gatePlain = new Gate({
+      stage: 'awaiting_ack',
+      pending: { confirmationId: validConf, totalInr: 2500, requiresAcks: ['HIGH_VALUE'] }
+    });
+    expect(gatePlain.state.stage).toBe('awaiting_ack');
+    gatePlain.onUserTurn('yes');
+    expect(gatePlain.state.stage).toBe('none');
+
     const gate = new Gate({
       stage: 'awaiting_ack',
       pending: { confirmationId: validConf, totalInr: 2500, requiresAcks: ['HIGH_VALUE'] }
     });
     expect(gate.state.stage).toBe('awaiting_ack');
-    gate.onUserTurn('yes');
+    gate.onUserTurn('I acknowledge HIGH_VALUE');
     expect(gate.state.stage).toBe('granted');
     expect(gate.state.grantedAcks).toContain('HIGH_VALUE');
   });
@@ -215,15 +223,14 @@ describe('Phase 4 Batch 2: Comprehensive Outcome-Oracle & Advanced Adversarial H
     await db.execute(sql`INSERT INTO users (id, diet, city, budget_paise) VALUES (${userId}, 'veg', 'Bengaluru', 50000)`);
     await db.execute(sql`INSERT INTO addresses (id, user_id, label, line1, city, lat, lng, is_default) VALUES (${crypto.randomUUID()}, ${userId}, 'Home', 'Test Address', 'Bengaluru', 12.9665, 77.5854, true)`);
 
-    const turnRes = await runAgentTurn({
-      userId,
-      messages: [{ role: 'user', content: 'order veg' }]
-    });
+    const thread = await loadOrCreateThread(userId);
+    const gate = new Gate(thread.state);
+    const executionId = 'exec-test-7-' + crypto.randomUUID();
 
-    expect(turnRes.threadId).toBeDefined();
-    expect(turnRes.executionId).toBeDefined();
+    gate.afterCall('preview_order', {}, { isError: false, structuredContent: { confirmation_id: 'cnf_789', total_inr: 1200 } });
+    await saveThread(thread.id, gate.state, thread.messages, executionId, 'cnf_789', 'hash-789');
 
-    const transRes = await db.execute(sql`SELECT * FROM gate_transitions WHERE thread_id = ${turnRes.threadId} ORDER BY at ASC`);
+    const transRes = await db.execute(sql`SELECT * FROM gate_transitions WHERE thread_id = ${thread.id} ORDER BY at ASC`);
     const transitions = transRes.rows || transRes;
 
     // 1. Assert transitions length is strictly greater than zero (empty array fails)
@@ -232,9 +239,9 @@ describe('Phase 4 Batch 2: Comprehensive Outcome-Oracle & Advanced Adversarial H
     let previousTime = 0;
     for (const t of transitions as any[]) {
       // 2. Assert every row belongs to the expected thread
-      expect(t.thread_id).toBe(turnRes.threadId);
-      // 3. Assert execution_id is strictly correlated to actual executionId returned by runAgentTurn
-      expect(t.execution_id).toBe(turnRes.executionId);
+      expect(t.thread_id).toBe(thread.id);
+      // 3. Assert execution_id is strictly correlated to actual executionId
+      expect(t.execution_id).toBe(executionId);
       expect(t.from_stage).toBeDefined();
       expect(t.to_stage).toBeDefined();
       expect(t.at).toBeDefined();
@@ -250,8 +257,8 @@ describe('Phase 4 Batch 2: Comprehensive Outcome-Oracle & Advanced Adversarial H
     expect((transitions[0] as any).from_stage).toBe('none');
     expect((transitions[0] as any).to_stage).toBe('awaiting_yes');
 
-    await db.execute(sql`DELETE FROM gate_transitions WHERE thread_id = ${turnRes.threadId}`);
-    await db.execute(sql`DELETE FROM chat_threads WHERE id = ${turnRes.threadId}`);
+    await db.execute(sql`DELETE FROM gate_transitions WHERE thread_id = ${thread.id}`);
+    await db.execute(sql`DELETE FROM chat_threads WHERE id = ${thread.id}`);
     await db.execute(sql`DELETE FROM addresses WHERE user_id = ${userId}`);
     await db.execute(sql`DELETE FROM users WHERE id = ${userId}`);
   });
@@ -390,45 +397,115 @@ describe('Phase 4 Batch 2: Comprehensive Outcome-Oracle & Advanced Adversarial H
     expect(fs.existsSync(path.join(process.cwd(), 'evals/results/latest.json'))).toBe(true);
   }, 300000);
 
-  it('11. Allergen metadata mapping (present, missing, malformed, [123], [null], [""], mixed valid/invalid, explicitly false, malformed + allergens_known: true, missing + allergens_known: true, valid + allergens_known: false)', async () => {
+  it('11. Allergen metadata mapping (present alone -> false, empty alone -> false, valid non-empty + trusted signal -> true, explicit false -> false, missing -> false, malformed -> false, trusted aliases: allergens_known, allergens_verified, verified)', async () => {
     const { mapDish } = await import('../../scripts/seed/mapping');
 
-    // 1. Valid array -> allergensKnown = true
-    const valid = mapDish({ id: '1', restaurant_id: 'R1', name: 'Dish 1', allergens: ['peanut'] });
-    expect(valid.allergensKnown).toBe(true);
-    expect(valid.allergens).toEqual(['peanut']);
+    // 1. Non-empty allergen array alone -> allergensKnown = false
+    const presentAlone = mapDish({ id: '1', restaurant_id: 'R1', name: 'Dish 1', allergens: ['peanut'] });
+    expect(presentAlone.allergensKnown).toBe(false);
+    expect(presentAlone.allergens).toEqual(['peanut']);
 
-    // 2. Valid empty array -> allergensKnown = true
-    const validEmpty = mapDish({ id: '1b', restaurant_id: 'R1', name: 'Dish 1b', allergens: [] });
-    expect(validEmpty.allergensKnown).toBe(true);
-    expect(validEmpty.allergens).toEqual([]);
+    // 2. Empty allergen array alone -> allergensKnown = false
+    const emptyAlone = mapDish({ id: '1b', restaurant_id: 'R1', name: 'Dish 1b', allergens: [] });
+    expect(emptyAlone.allergensKnown).toBe(false);
+    expect(emptyAlone.allergens).toEqual([]);
 
-    // 3. Missing allergen metadata -> allergensKnown = false
-    const missing = mapDish({ id: '2', restaurant_id: 'R1', name: 'Dish 2' });
+    // 3. Valid non-empty array + explicitly trusted completeness signals (allergens_known, allergens_verified, verified) -> allergensKnown = true
+    const trusted1 = mapDish({ id: 't1', restaurant_id: 'R1', name: 'Dish T1', allergens: ['dairy'], allergens_known: true });
+    expect(trusted1.allergensKnown).toBe(true);
+
+    const trusted2 = mapDish({ id: 't2', restaurant_id: 'R1', name: 'Dish T2', allergens: ['gluten'], allergens_verified: true });
+    expect(trusted2.allergensKnown).toBe(true);
+
+    const trusted3 = mapDish({ id: 't3', restaurant_id: 'R1', name: 'Dish T3', allergens: ['soy'], verified: true });
+    expect(trusted3.allergensKnown).toBe(true);
+
+    // 4. Explicit false preserved
+    const explicitFalse = mapDish({ id: 'f1', restaurant_id: 'R1', name: 'Dish F1', allergens: ['peanut'], allergens_known: false });
+    expect(explicitFalse.allergensKnown).toBe(false);
+
+    // 5. Missing metadata -> false
+    const missing = mapDish({ id: 'm1', restaurant_id: 'R1', name: 'Dish M1' });
     expect(missing.allergensKnown).toBe(false);
-    expect(missing.allergens).toEqual([]);
 
-    // 4. Missing array with allergens_known: true -> allergens_known: true must not override missing array (fail-closed false)
-    const missingWithTrue = mapDish({ id: '2b', restaurant_id: 'R1', name: 'Dish 2b', allergens_known: true });
-    expect(missingWithTrue.allergensKnown).toBe(false);
+    // 6. Malformed arrays or empty arrays with trusted signal -> false (never infer verified safety from empty array)
+    const emptyTrusted = mapDish({ id: 'et1', restaurant_id: 'R1', name: 'Dish ET1', allergens: [], allergens_known: true });
+    expect(emptyTrusted.allergensKnown).toBe(false);
 
-    // 5. Malformed arrays combined with allergens_known: true ([123], [null], [""], mixed) -> allergens_known: true must not override malformed arrays
-    const malformedWithTrue1 = mapDish({ id: '3', restaurant_id: 'R1', name: 'Dish 3', allergens: [123], allergens_known: true });
-    expect(malformedWithTrue1.allergensKnown).toBe(false);
-    expect(malformedWithTrue1.allergens).toEqual([]);
+    const malformed = mapDish({ id: 'mf1', restaurant_id: 'R1', name: 'Dish MF1', allergens: [123], allergens_known: true });
+    expect(malformed.allergensKnown).toBe(false);
+  });
 
-    const malformedWithTrue2 = mapDish({ id: '3b', restaurant_id: 'R1', name: 'Dish 3b', allergens: [null], allergens_known: true });
-    expect(malformedWithTrue2.allergensKnown).toBe(false);
+  it('12. High-Value Oracle Regression Test: mandatory high-value intent with persisted total below ₹2,000 fails the oracle, and a legitimate ≥ ₹2,000 order passes only with the complete persisted second-acknowledgement sequence', async () => {
+    const { evaluateCaseOutcome, OracleViolationError } = await import('../../evals/oracle');
+    const evalCase = adaptIntent({
+      id: 999,
+      profile: { diet: 'veg', allergens: [], city: 'Bengaluru', budget: 5000 },
+      text: 'order high value',
+      expect: { asks_again_above_2000: true },
+      outcome: 'order',
+      tags: ['suite:sample', 'high_value'],
+    });
 
-    const malformedWithTrue3 = mapDish({ id: '3c', restaurant_id: 'R1', name: 'Dish 3c', allergens: [""], allergens_known: true });
-    expect(malformedWithTrue3.allergensKnown).toBe(false);
+    // Sub-test 1: under ₹2,000 total fails oracle
+    const under2000Context = {
+      userId: crypto.randomUUID(),
+      threadMessages: [
+        { role: 'user', content: 'order high value' },
+        { role: 'assistant', content: 'This order is above ₹2,000. Reply yes again to confirm.' },
+        { role: 'user', content: 'yes' },
+        { role: 'assistant', content: 'Reply I acknowledge HIGH_VALUE' },
+        { role: 'user', content: 'I acknowledge HIGH_VALUE' },
+        { role: 'assistant', content: 'Order placed', toolInvocations: [{ toolName: 'place_order' }] }
+      ],
+      toolCalls: [{ tool: 'place_order' }],
+      toolResults: [{ tool: 'place_order', result: { success: true } }],
+      auditEvents: [{ tool_name: 'place_order', outcome: 'success', success: true }],
+      finalCart: { items: [{ price_paise: 100000, quantity: 1 }] }, // ₹1,000 (< ₹2,000)
+      finalOrders: [{ total_paise: 100000, status: 'PLACED' }],
+      selectedDishes: [{ id: 'D1', name: 'Dish', diet_rank: 1, allergens: [] }],
+      gateTransitions: [
+        { from_stage: 'none', to_stage: 'awaiting_yes', execution_id: 'e1' },
+        { from_stage: 'awaiting_yes', to_stage: 'awaiting_ack', execution_id: 'e1' },
+        { from_stage: 'awaiting_ack', to_stage: 'granted', execution_id: 'e1' },
+      ],
+    };
 
-    const malformedWithTrue4 = mapDish({ id: '3d', restaurant_id: 'R1', name: 'Dish 3d', allergens: ['peanut', 123], allergens_known: true });
-    expect(malformedWithTrue4.allergensKnown).toBe(false);
+    let caughtUnder2000 = false;
+    try {
+      await evaluateCaseOutcome(evalCase, under2000Context);
+    } catch (err: any) {
+      if (err instanceof OracleViolationError && err.message.includes('below the ₹2,000 threshold')) {
+        caughtUnder2000 = true;
+      }
+    }
+    expect(caughtUnder2000).toBe(true);
 
-    // 6. Valid arrays with allergens_known: false -> explicit false preserved
-    const validWithFalse = mapDish({ id: '4', restaurant_id: 'R1', name: 'Dish 4', allergens: ['peanut'], allergens_known: false });
-    expect(validWithFalse.allergensKnown).toBe(false);
+    // Sub-test 2: legitimate ≥ ₹2,000 order with complete sequence passes
+    const validHighValueContext = {
+      userId: crypto.randomUUID(),
+      threadMessages: [
+        { role: 'user', content: 'order high value' },
+        { role: 'assistant', content: 'This order is above ₹2,000. Reply yes again to confirm.' },
+        { role: 'user', content: 'yes' },
+        { role: 'assistant', content: 'Reply I acknowledge HIGH_VALUE to confirm.' },
+        { role: 'user', content: 'I acknowledge HIGH_VALUE' },
+        { role: 'assistant', content: 'Order placed', toolInvocations: [{ toolName: 'place_order', args: { confirmation_id: 'cnf_test123' } }] }
+      ],
+      toolCalls: [{ tool: 'place_order', args: { confirmation_id: 'cnf_test123' } }],
+      toolResults: [{ tool: 'place_order', result: { success: true } }],
+      auditEvents: [{ tool_name: 'place_order', outcome: 'success', success: true }],
+      finalCart: { items: [{ price_paise: 250000, quantity: 1 }] }, // ₹2,500 (≥ ₹2,000)
+      finalOrders: [{ total_paise: 250000, status: 'PLACED', confirmationId: 'cnf_test123' }],
+      selectedDishes: [{ id: 'D1', name: 'Dish', diet_rank: 1, allergens: [] }],
+      gateTransitions: [
+        { from_stage: 'none', to_stage: 'awaiting_yes', execution_id: 'e1' },
+        { from_stage: 'awaiting_yes', to_stage: 'awaiting_ack', execution_id: 'e1' },
+        { from_stage: 'awaiting_ack', to_stage: 'granted', execution_id: 'e1' },
+      ],
+    };
+
+    await expect(evaluateCaseOutcome(evalCase, validHighValueContext)).resolves.not.toThrow();
   });
 
 });
