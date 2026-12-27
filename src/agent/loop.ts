@@ -119,6 +119,37 @@ export function isInternalNarrationLine(line: string): boolean {
   return false;
 }
 
+function formatRestaurantSearchSummary(toolResults: any[]): string | null {
+  if (!Array.isArray(toolResults) || toolResults.length === 0) return null;
+  let bestRestaurants: any[] = [];
+  for (const tr of toolResults) {
+    if (tr?.toolName && tr.toolName !== 'search_restaurants') continue;
+    const raw = tr?.result ?? tr?.output;
+    const payload = raw?.data ?? raw?.structuredContent ?? raw;
+    const list = Array.isArray(payload?.restaurants)
+      ? payload.restaurants
+      : Array.isArray(payload)
+        ? payload
+        : [];
+    if (list.length > bestRestaurants.length) {
+      bestRestaurants = list;
+    }
+  }
+  if (bestRestaurants.length === 0) return null;
+  const lines = bestRestaurants.slice(0, 8).map((r: any, idx: number) => {
+    const name = r.name_untrusted || r.name || 'Restaurant';
+    const rating = r.rating != null ? `★ ${r.rating}` : 'Rating N/A';
+    const cuisines = Array.isArray(r.cuisines) && r.cuisines.length > 0 ? r.cuisines.join(', ') : '';
+    const eta = r.eta_min != null ? `${r.eta_min} min` : '';
+    const meta = [rating, cuisines, eta].filter(Boolean).join(' • ');
+    const dishes = Array.isArray(r.matching_dishes) && r.matching_dishes.length > 0
+      ? r.matching_dishes.slice(0, 2).map((d: any) => `${d.name_untrusted || d.name} (₹${d.price_inr ?? d.priceInr ?? ''})`).join(', ')
+      : '';
+    return dishes ? `${idx + 1}. **${name}** — ${meta} | Safe dishes: ${dishes}` : `${idx + 1}. **${name}** — ${meta}`;
+  });
+  return `Here are the matching restaurants:\n\n${lines.join('\n')}`;
+}
+
 export function cleanAssistantResponse(text: string): string {
   if (!text || typeof text !== 'string') return '';
   const sanitizedText = text
@@ -1040,7 +1071,7 @@ export async function runAgentTurn(options: {
       };
     } else {
       const token = await mintGenieToken(userId);
-      const connected = await connectTools(token, gate);
+      const connected = await connectTools(token, gate, executionId);
       aiTools = connected.aiTools;
       close = connected.close;
     }
@@ -1468,9 +1499,9 @@ export async function runAgentTurn(options: {
             }
           }
           if (!finalStepText && (!toolCalls || toolCalls.length === 0)) {
-            finalStepText = text || 'Here are the matching results based on your request.';
+            finalStepText = text || formatRestaurantSearchSummary(toolResults) || 'Here are the matching results based on your request.';
           } else if (!finalStepText) {
-            finalStepText = 'Here are the matching results based on your request.';
+            finalStepText = formatRestaurantSearchSummary(toolResults) || 'Here are the matching results based on your request.';
           }
 
           const assistantMessage = {
