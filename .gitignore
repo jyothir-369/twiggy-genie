@@ -46,3 +46,6 @@ tsconfig.tsbuildinfo
 /evals/results/latest.json
 /evals/results/eval-subset-report.json
 /seed-report.json
+.vercel
+.env*
+!.env.example

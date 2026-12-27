@@ -64,7 +64,7 @@ export async function searchRestaurantsService(query: {
   }
   if (query.minRating !== undefined) {
     const minR = query.minRating;
-    list = list.filter((r: any) => (r.rating ?? 0) >= minR);
+    list = list.filter((r: any) => (r.rating ?? 0) > minR);
   }
 
   let user = null;
